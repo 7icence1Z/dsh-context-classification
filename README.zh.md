@@ -111,7 +111,7 @@ node --test test/*.test.mjs
 
 23 个测试覆盖：配置校验、码点安全切片、卡片格式、原子存储与跨会话查找、改写契约（幂等、保留富媒体/错误/meta、上限、白名单）、recall 的三种模式与预算、插件注册与瀑布钩子行为。
 
-设计说明见 [docs/DETAIL.md](docs/DETAIL.md)。
+设计说明见 [docs/DETAIL.md](docs/DETAIL.md)，其中第 12 节讨论**层内变化**：同一层里用户的说法会变（先说可以、后说不许），为什么“以最靠后的为准”是模型行为而不是窗口结构，以及墓碑（superseded / narrowed）与作用域的规则。
 
 ## 许可
 

@@ -111,7 +111,7 @@ node --test test/*.test.mjs
 
 23 tests cover config validation, code-point-safe slicing, card format, atomic storage and cross-session lookup, the rewrite contract (idempotence, rich blocks/errors/meta preserved, caps, allowlist), all three recall modes and their budgets, and plugin registration plus waterfall behavior.
 
-Design notes: [docs/DETAIL.md](docs/DETAIL.md).
+Design notes: [docs/DETAIL.md](docs/DETAIL.md) — section 12 discusses **intra-lane change** (the same lane contradicts itself over time: "you can" today, "never do that" three turns later), why "latest wins" is model behavior rather than a window structure, and the tombstone (`superseded` / `narrowed`) plus scope rules that follow from it.
 
 ## License
 
