@@ -3,11 +3,10 @@ import { createRequire } from 'node:module'
 import { test } from 'node:test'
 
 /**
- * The client half runs in a browser, so this test reproduces the only two things
- * it touches: `window.__ModuleLoader__` and the module table. Everything else is
- * a stub — the point is to catch a broken contract (wrong export name, wrong
- * registration shape, a component that renders when it should not) without a
- * browser and without a running host.
+ * The client half runs in a browser, so this test reproduces the only things it
+ * touches: `window.__ModuleLoader__`, the module table, and the document. The
+ * point is to catch a broken contract — wrong export name, wrong factory key,
+ * wrong slot, a component that renders when it should not — without a browser.
  */
 const require_ = createRequire(import.meta.url)
 
@@ -19,7 +18,10 @@ function loadClient() {
     createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
     useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}],
     useCallback: fn => fn,
+    useRef: value => ({ current: value ?? null }),
+    useEffect: () => undefined,
   }
+  const ReactDOM = { createPortal: element => element }
   let loaded = null
   globalThis.window = {
     __ModuleLoader__: {
@@ -33,6 +35,7 @@ function loadClient() {
     module: loaded,
     exports: loaded.factory(specifier => {
       if (specifier === 'react') return React
+      if (specifier === 'react-dom') return ReactDOM
       throw new Error(`unexpected require: ${specifier}`)
     }),
     React,
@@ -43,21 +46,20 @@ function loadClient() {
 /** Run `apply` against a stub context and hand back what was registered. */
 function applyClient() {
   const registrations = []
-  let injectedSlot = null
+  let injected = []
   const slots = {
     register(spec, component) {
       registrations.push({ spec, component })
       return spec
     },
     inject(slot, generator) {
-      injectedSlot = slot
-      const iterator = generator()
-      iterator.next()
+      injected.push(slot)
+      generator().next()
     },
   }
   const ctx = { slots, get: () => undefined }
   loadClient().exports.apply(ctx)
-  return { injectedSlot, registrations }
+  return { injected, registrations }
 }
 
 test('client: the module registers a factory under the package name', () => {
@@ -67,22 +69,28 @@ test('client: the module registers a factory under the package name', () => {
   assert.deepEqual(exports.inject, ['slots'])
 })
 
-test('client: apply registers one composer-dock pill that yields a session id', () => {
-  const { injectedSlot, registrations } = applyClient()
+test('client: apply registers the composer pill and the settings page', () => {
+  const { injected, registrations } = applyClient()
 
-  assert.equal(injectedSlot, 'conversation.composer.dock')
-  assert.equal(registrations.length, 1)
-  const { spec, component } = registrations[0]
-  assert.equal(spec.name, 'conversation.composer.dock')
-  assert.equal(spec.id, 'context-classification.cards')
-  assert.equal(spec.order, 2, 'after the activity (0) and usage (1) pills')
-  assert.deepEqual(spec.inject('session-1'), { sessionId: 'session-1' })
-  assert.equal(typeof component, 'function')
+  assert.deepEqual(injected, ['conversation.composer.dock', 'settings.section'])
+  assert.equal(registrations.length, 2)
+
+  const dock = registrations[0].spec
+  assert.equal(dock.name, 'conversation.composer.dock')
+  assert.equal(dock.id, 'context-classification.cards')
+  assert.equal(dock.order, 2, 'after the activity (0) and usage (1) pills')
+  assert.deepEqual(dock.inject('session-1'), { sessionId: 'session-1' })
+
+  const section = registrations[1].spec
+  assert.equal(section.name, 'settings.section')
+  assert.equal(section.id, 'dsh-context-classification')
+  assert.equal(section.order, 30, 'after the shipped sections and other third-party pages')
+  assert.equal(section.label(), 'Context classification')
+  assert.equal(typeof registrations[1].component, 'function')
 })
 
-test('client: the dock renders nothing without a session, and a button with one', () => {
-  const { registrations } = applyClient()
-  const Dock = registrations[0].component
+test('client: the dock renders nothing without a session, and a pill with one', () => {
+  const Dock = applyClient().registrations[0].component
 
   assert.equal(Dock({}), null, 'a dock rendered without a session id must be invisible')
 
@@ -90,10 +98,11 @@ test('client: the dock renders nothing without a session, and a button with one'
   assert.equal(tree.type, 'div')
   const pill = tree.children[0]
   assert.equal(typeof pill.type, 'function', 'the pill is its own component')
+
   const button = pill.type(pill.props)
   assert.equal(button.type, 'button')
   assert.equal(button.props.title.includes('context-classification'), true)
+  assert.equal(button.props['aria-haspopup'], 'dialog')
   assert.equal(button.children[1].children[0], 'context', 'before the first read it advertises itself, not a number')
-  assert.equal(tree.children.length, 2, 'the pill, and nothing else while the panel is closed')
-  assert.equal(tree.children[1], null)
+  assert.equal(tree.children.length, 1, 'nothing renders until the panel is opened')
 })

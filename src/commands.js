@@ -7,11 +7,14 @@
  * renders the result in a small panel. One implementation, two callers, and the
  * human can type the command themselves when they want the report in the chat.
  *
+ * The command also writes policy, because the settings page needs a way to
+ * change one key without a file editor: `set <key> <value>` and `reset <key>`.
+ *
  * @module dsh-context-classification/commands
  */
 
 import { measureSession } from './lanes.js'
-import { applyPolicy, readPolicy } from './policy.js'
+import { applyPolicy, policyDefaults, readPolicy, writePolicy } from './policy.js'
 import { storeKeyFor } from './scope.js'
 
 /** The command name, without its slash. */
@@ -48,7 +51,9 @@ export function contextSnapshot(api, session) {
     stored: store.inventory(live.storeKey),
     cards,
     policy: live,
+    defaults: policyDefaults(),
     explicit: policy.explicit,
+    rejected: policy.rejected,
     storeRoot: store.root,
   }
 }
@@ -63,15 +68,29 @@ export function registerCommands(ctx, api) {
   ctx.commands.register({
     definitionId: 'context-classification.context',
     name: COMMAND_NAME,
-    description: 'Show how the window is spent: lanes, index cards, and the policy in force (--json for machine-readable).',
+    description: 'Show how the window is spent: lanes, index cards, and the policy in force. `set <key> <value>` / `reset <key>` change one policy key; `--json` for machine-readable.',
     handler: async (invocation) => {
       try {
+        const raw = String(invocation.rawInput ?? '')
+        const json = /\bjson\b/.test(raw)
+        const input = raw.replace(/--json\b/g, '').trim()
+
+        const setMatch = /^set\s+(\S+)\s+(.+)$/i.exec(input)
+        if (setMatch) {
+          const result = writePolicy(api.store.root, { [setMatch[1]]: parseValue(setMatch[2]) })
+          return { kind: result.rejected.length > 0 ? 'error' : 'success', text: JSON.stringify({ changed: result.changed, rejected: result.rejected, policy: result.values }) }
+        }
+
+        const resetMatch = /^reset\s+(\S+)$/i.exec(input)
+        if (resetMatch) {
+          const result = writePolicy(api.store.root, { [`reset.${resetMatch[1]}`]: true })
+          return { kind: result.rejected.length > 0 ? 'error' : 'success', text: JSON.stringify({ changed: result.changed, rejected: result.rejected, policy: result.values }) }
+        }
+
         const agent = invocation.agent
         const session = agent?.session ?? agent?.ctx?.session ?? agent
         const snapshot = contextSnapshot(api, session)
-        if (/\bjson\b/.test(String(invocation.rawInput ?? ''))) {
-          return { kind: 'success', text: JSON.stringify(snapshot) }
-        }
+        if (json) return { kind: 'success', text: JSON.stringify(snapshot) }
         return { kind: 'success', text: formatText(snapshot) }
       } catch (error) {
         return { kind: 'error', text: `context: ${error instanceof Error ? error.message : String(error)}` }
@@ -80,15 +99,36 @@ export function registerCommands(ctx, api) {
   })
 }
 
+/**
+ * Read a command-line value. Numbers, booleans and JSON arrays keep their type;
+ * everything else is a string, which is the only type the policy validator will
+ * accept for an enum.
+ * @param {string} text raw value.
+ * @returns {unknown} parsed value.
+ */
+export function parseValue(text) {
+  const raw = text.trim()
+  if (raw === 'true') return true
+  if (raw === 'false') return false
+  if (/^-?\d+$/.test(raw)) return Number(raw)
+  if (raw.startsWith('[') || raw.startsWith('{')) {
+    try {
+      return JSON.parse(raw)
+    } catch {
+      return raw
+    }
+  }
+  return raw
+}
+
 /** The human-facing text, kept short: the panel shows the detail. */
 function formatText(snapshot) {
   const total = snapshot.totalChars === 0 ? 0 : snapshot.totalChars
   const rows = snapshot.lanes
     .filter(lane => lane.chars > 0)
     .map(lane => `  ${lane.label.padEnd(22)} ${((lane.chars / total) * 100).toFixed(1).padStart(5)}%  ${lane.nodes} nodes`)
-  const cards = snapshot.cards.length
   return [
-    `context: ${snapshot.nodes} nodes, ~${snapshot.totalTokens.toLocaleString('en-US')} tokens, ${cards} index cards`,
+    `context: ${snapshot.nodes} nodes, ~${snapshot.totalTokens.toLocaleString('en-US')} tokens, ${snapshot.cards.length} index cards`,
     ...rows,
     `originals stored: ${snapshot.stored.count} (${snapshot.stored.chars.toLocaleString('en-US')} chars)`,
   ].join('\n')

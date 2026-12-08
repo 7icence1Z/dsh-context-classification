@@ -63,3 +63,30 @@ test('command: the snapshot follows the policy document', async () => {
   assert.equal(snapshot.policy.maxCardsPerPass, 2)
   assert.deepEqual(snapshot.explicit, ['cards.maxPerStep'])
 })
+
+test('command: set and reset write the policy document, and refuse nonsense', async () => {
+  const { store, config } = setup()
+  const session = new FakeSession('cmd-set')
+  const registered = []
+  registerCommands({ commands: { register: spec => registered.push(spec) } }, { config, store })
+  const run = rawInput => registered[0].handler({ agent: { session }, rawInput })
+
+  const set = await run('set cards.maxPerStep 2 --json')
+  assert.equal(set.kind, 'success')
+  const setBody = JSON.parse(set.text)
+  assert.deepEqual(setBody.changed, ['cards.maxPerStep'])
+  assert.equal(setBody.policy['cards.maxPerStep'], 2)
+
+  const list = await run('set lanes.protectedTools ["pwsh","read"] --json')
+  assert.deepEqual(JSON.parse(list.text).policy['lanes.protectedTools'], ['pwsh', 'read'])
+
+  const bad = await run('set cards.maxPerStep nope --json')
+  assert.equal(bad.kind, 'error', 'a rejected value is an error, not a silent no-op')
+  assert.equal(JSON.parse(bad.text).rejected[0].key, 'cards.maxPerStep')
+  assert.equal(contextSnapshot({ config, store }, session).policy.maxCardsPerPass, 2, 'the rejected write left the earlier value alone')
+
+  const reset = await run('reset cards.maxPerStep --json')
+  assert.equal(reset.kind, 'success')
+  assert.deepEqual(JSON.parse(reset.text).changed, ['cards.maxPerStep'])
+  assert.equal(contextSnapshot({ config, store }, session).explicit.includes('cards.maxPerStep'), false)
+})
