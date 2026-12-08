@@ -12,7 +12,18 @@ import { recallOriginal } from './recall.js'
 import { formatReport, measureSession } from './lanes.js'
 import { staleCandidates, supersede } from './supersede.js'
 import { POLICY_SCHEMA, applyPolicy, policyPath as policyPathOf, readPolicy, writePolicy } from './policy.js'
+import { renderReportHtml } from './report.js'
 import { sessionScope, storeKeyFor } from './scope.js'
+
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+/** Write the HTML report next to the originals and return its path. */
+function writeReport(model) {
+  const target = join(model.storeRoot, 'report.html')
+  writeFileSync(target, renderReportHtml(model), 'utf8')
+  return target
+}
 
 /**
  * Render one recall result as model-facing text.
@@ -162,12 +173,40 @@ export function registerTools(ctx, { config, store, telemetry }) {
       'Report how the current context window is actually composed: characters and estimated tokens per typed lane '
       + '(user intent, tool output, call arguments, summaries, system prompt, reasoning, index cards), plus how many '
       + 'originals this plugin has elided. Use it to decide whether tool output or history is filling the window.',
-    parameters: { type: 'object', properties: {} },
+    parameters: {
+      type: 'object',
+      properties: {
+        cards: {
+          type: 'boolean',
+          description: 'Also list the index cards this session holds: id, tool, original characters, card size, and what each saved.',
+        },
+        html: {
+          type: 'boolean',
+          description: 'Write a self-contained report.html next to the originals and return its path: lanes, cards, and the policy in force.',
+        },
+      },
+      additionalProperties: false,
+    },
     output: {
       schema: {
         type: 'object',
         properties: {
           nodes: { type: 'integer' },
+          reportPath: { type: 'string' },
+          cardLedger: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string' },
+                kind: { type: 'string' },
+                tool: { type: 'string' },
+                chars: { type: 'integer' },
+                cardChars: { type: 'integer' },
+                at: { type: 'integer' },
+              },
+            },
+          },
           totalChars: { type: 'integer' },
           totalTokens: { type: 'integer' },
           cardNodes: { type: 'integer' },
@@ -208,6 +247,7 @@ export function registerTools(ctx, { config, store, telemetry }) {
             stored: value.stored,
             storeRoot: value.storeRoot,
             cardLedger: value.cardLedger,
+            reportPath: value.reportPath,
             enabled: value.enabled,
             stale: value.staleCandidates ?? [],
           },
@@ -221,10 +261,24 @@ export function registerTools(ctx, { config, store, telemetry }) {
       const live = liveFor(session)
       const measurement = measureSession(session)
       const counts = telemetry.stats()
+      const ledger = store.ledger(live.storeKey, 400)
+      const reportPath = args?.html === true
+        ? writeReport({
+          measurement,
+          stored: store.inventory(live.storeKey),
+          cards: ledger,
+          policy: live.policy,
+          explicit: live.explicit,
+          storeRoot: store.root,
+          schema: POLICY_SCHEMA,
+          storeKey: live.storeKey,
+        })
+        : ''
       return lossless({
         ...measurement,
         stored: store.inventory(live.storeKey),
-        cardLedger: args?.cards === true ? store.ledger(live.storeKey, 40) : [],
+        cardLedger: args?.cards === true ? ledger.slice(0, 40) : [],
+        reportPath,
         storeRoot: store.root,
         storeKey: live.storeKey,
         enabled: live.enabled,

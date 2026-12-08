@@ -215,11 +215,19 @@ export function formatReport(measurement, extra) {
     lines.push(`card ledger (newest first): ${ledger.length} card(s)`)
     for (const card of ledger) {
       const label = card.tool !== '' ? card.tool : card.kind
-      lines.push(
-        `${card.id.padEnd(width)}  ${label.padEnd(12)}  ${card.chars.toLocaleString('en-US').padStart(9)} chars → `
-        + `${card.cardChars.toLocaleString('en-US').padStart(5)} card  (-${Math.max(0, card.chars - card.cardChars).toLocaleString('en-US')})`,
-      )
+      // A user archive is not a card, and a record written before card sizes were
+      // stored has no number to show. Say so instead of printing a fake 0.
+      const outcome = card.kind === 'user'
+        ? 'archived verbatim'
+        : card.cardChars === 0
+          ? 'card size not recorded'
+          : `${card.cardChars.toLocaleString('en-US').padStart(5)} card  (-${Math.max(0, card.chars - card.cardChars).toLocaleString('en-US')})`
+      lines.push(`${card.id.padEnd(width)}  ${label.padEnd(12)}  ${card.chars.toLocaleString('en-US').padStart(9)} chars  ${outcome}`)
     }
+  }
+  if (extra.reportPath) {
+    lines.push('')
+    lines.push(`report: ${extra.reportPath}`)
   }
   return lines.join('\n')
 }
