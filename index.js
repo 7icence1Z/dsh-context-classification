@@ -17,6 +17,8 @@
 
 import { archiveIntent, anchorSummaries } from './src/anchors.js'
 import { resolveConfig } from './src/config.js'
+import { applyPolicy, readPolicy } from './src/policy.js'
+import { sessionScope, storeKeyFor } from './src/scope.js'
 import { OriginalStore, defaultStoreRoot } from './src/store.js'
 import { applyPass } from './src/surface.js'
 import { registerTools } from './src/tools.js'
@@ -51,18 +53,29 @@ export function apply(ctx, rawConfig = {}) {
   ctx.on('agent/pre-step', async ({ agent, signal }, next) => {
     if (config.enabled && signal?.aborted !== true) {
       try {
-        if (config.l1Anchors) {
+        // Policy is read every step: a settings change takes effect on the next
+        // step, without reloading the plugin or restarting the harness.
+        const policy = readPolicy(config.storeDir === '' ? defaultStoreRoot() : config.storeDir)
+        const live = { ...applyPolicy(config, policy.values, policy.explicit), storeKey: storeKeyFor(config.storeDir === '' ? defaultStoreRoot() : config.storeDir, agent.session, policy.values) }
+        if (live.storeKey !== String(agent.session.id)) {
+          ctx.logger?.debug?.(`context-classification: session ${agent.session.id} shares the index of ${live.storeKey}`)
+        }
+        if (live.l1Anchors) {
           // Archive before anything can shadow the words, then point the summary
           // at them: verbatim recall beats trusting a paraphrase.
-          const archived = archiveIntent(agent.session, store)
+          const archived = archiveIntent(agent.session, store, undefined, live.storeKey)
           if (archived.length > 0) {
             ctx.logger?.info?.(`context-classification: archived ${archived.length} user message(s) verbatim [${archived.join(', ')}]`)
           }
-          for (const anchor of anchorSummaries(agent.session, store, config)) {
+          for (const anchor of anchorSummaries(agent.session, store, live, live.storeKey)) {
             ctx.logger?.info?.(`context-classification: checkpoints cite ${anchor.ids.length} archived message(s) [${anchor.ids.join(', ')}]`)
           }
         }
-        const result = applyPass(agent.session, config, store)
+        if (sessionScope(agent.session).isSubagent && live.allowSubagentCards === false) {
+          ctx.logger?.debug?.('context-classification: subagent carding disabled by policy')
+          return next()
+        }
+        const result = applyPass(agent.session, live, store)
         if (result.landed.length > 0) {
           counters.landed += result.landed.length
           counters.charsSaved += result.charsSaved

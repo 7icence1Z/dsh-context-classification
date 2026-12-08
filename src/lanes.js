@@ -208,5 +208,18 @@ export function formatReport(measurement, extra) {
   }
   lines.push('')
   lines.push('Token counts are estimates (CJK ≈ 0.55, Latin ≈ 1/3.6 per character); the harness token meter remains authoritative.')
+  const ledger = Array.isArray(extra.cardLedger) ? extra.cardLedger : []
+  if (ledger.length > 0) {
+    const width = Math.max(...ledger.map(card => card.id.length), 6)
+    lines.push('')
+    lines.push(`card ledger (newest first): ${ledger.length} card(s)`)
+    for (const card of ledger) {
+      const label = card.tool !== '' ? card.tool : card.kind
+      lines.push(
+        `${card.id.padEnd(width)}  ${label.padEnd(12)}  ${card.chars.toLocaleString('en-US').padStart(9)} chars → `
+        + `${card.cardChars.toLocaleString('en-US').padStart(5)} card  (-${Math.max(0, card.chars - card.cardChars).toLocaleString('en-US')})`,
+      )
+    }
+  }
   return lines.join('\n')
 }

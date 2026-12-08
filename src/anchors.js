@@ -67,8 +67,8 @@ function surfaceMessages(session) {
  * @param {{ now?: () => number }} [clock] time source, injectable for tests.
  * @returns {string[]} ids archived by this call.
  */
-export function archiveIntent(session, store, clock = { now: () => Date.now() }) {
-  const sessionId = String(session.id)
+export function archiveIntent(session, store, clock = { now: () => Date.now() }, key = String(session.id)) {
+  const sessionId = String(key)
   const archived = []
   for (const found of surfaceMessages(session)) {
     if (found.sourceKind !== undefined && found.sourceKind !== 'user') continue
@@ -100,8 +100,8 @@ export function archiveIntent(session, store, clock = { now: () => Date.now() })
  * @param {ReturnType<import('./config.js').resolveConfig>} config resolved config.
  * @returns {{ seq: number, ids: string[] }[]} anchors added by this call.
  */
-export function anchorSummaries(session, store, config) {
-  const sessionId = String(session.id)
+export function anchorSummaries(session, store, config, key = String(session.id)) {
+  const sessionId = String(key)
   const messages = surfaceMessages(session)
   const onSurface = new Set(messages.map(found => cardId(found.seq, 'u')))
   const archived = store

@@ -148,6 +148,7 @@ export function applyPass(session, config, store, clock = { now: () => Date.now(
   const acc = { landed: [], skipped: [], charsSaved: 0 }
   if (!config.enabled) return acc
 
+
   const candidates = collectResults(session)
   if (candidates.length === 0) return acc
   const names = toolNames(session)
@@ -159,8 +160,15 @@ export function applyPass(session, config, store, clock = { now: () => Date.now(
    *   headChars: number, tailChars: number, reason: string }} input the rewrite.
    * @returns {number} characters removed from the surface, or 0 when nothing landed.
    */
+  /** Cards already on the surface, for the per-session cap. */
+  let cardsOnSurface = 0
+
   const land = ({ seq, event, message, tool, text, headChars, tailChars, reason }) => {
     if (acc.landed.length >= config.maxCardsPerPass) return 0
+    if (config.maxCardsPerSession > 0 && cardsOnSurface >= config.maxCardsPerSession) {
+      acc.skipped.push({ seq, reason: 'session card limit reached' })
+      return 0
+    }
     const id = cardId(seq)
     const chars = codePointLength(text)
     const lines = lineCount(text)
@@ -189,7 +197,9 @@ export function applyPass(session, config, store, clock = { now: () => Date.now(
     }
     store.save({
       id,
-      sessionId: String(session.id),
+      // A shared (family) index is keyed by the delegation root, so a subagent's
+      // cards are readable from the main agent and vice versa.
+      sessionId: config.storeKey ?? String(session.id),
       seq,
       callId: message.toolCallId ?? message.source?.callId ?? '',
       tool,
@@ -197,6 +207,7 @@ export function applyPass(session, config, store, clock = { now: () => Date.now(
       turn: event.data?.turn ?? null,
       step: event.data?.step ?? null,
       chars,
+      cardChars,
       lines,
       at: clock.now(),
       text,
@@ -209,6 +220,7 @@ export function applyPass(session, config, store, clock = { now: () => Date.now(
       { ...event.data, message: { ...event.data.message, content: [{ type: 'text', text: cardText }, ...rich] } },
       { surfaceOp: { op: 'replace', startSeq: seq, endSeq: seq }, sourceEventSeqs: [seq] },
     )
+    cardsOnSurface += 1
     acc.landed.push({ id, seq, tool, chars, cardChars, turn: event.data?.turn ?? null, reason })
     acc.charsSaved += saved
     return saved
@@ -230,6 +242,18 @@ export function applyPass(session, config, store, clock = { now: () => Date.now(
       tool: names.get(message.toolCallId) ?? names.get(message.source?.callId) ?? '',
       text: textOf(message.content),
     }
+  }
+
+  // Count the cards already on the surface once, for the per-session cap.
+  for (const seq of session.surface.nodes) {
+    let message
+    try {
+      message = session.deriveEventMessage(session.eventAt(seq))
+    } catch {
+      continue
+    }
+    const text = message === null || message === undefined ? undefined : textOf(message.content)
+    if (text !== undefined && isCardText(text)) cardsOnSurface += 1
   }
 
   // Pass 1 — outliers: one result is bigger than a human would ever re-read.

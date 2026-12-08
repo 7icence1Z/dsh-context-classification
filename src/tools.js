@@ -11,6 +11,8 @@
 import { recallOriginal } from './recall.js'
 import { formatReport, measureSession } from './lanes.js'
 import { staleCandidates, supersede } from './supersede.js'
+import { POLICY_SCHEMA, applyPolicy, policyPath as policyPathOf, readPolicy, writePolicy } from './policy.js'
+import { sessionScope, storeKeyFor } from './scope.js'
 
 /**
  * Render one recall result as model-facing text.
@@ -77,7 +79,23 @@ export function lossless(value) {
 }
 
 export function registerTools(ctx, { config, store, telemetry }) {
-  const limits = { budgetChars: config.recallBudgetChars }
+  /**
+   * The config in force *now*: installed config, live policy on top, and the store
+   * key this agent should read and write through.
+   *
+   * Read per call rather than cached, so a settings change lands on the next tool
+   * call without a reload. One small JSON read is cheaper than a stale answer.
+   */
+  const liveFor = session => {
+    const policy = readPolicy(store.root)
+    return {
+      ...applyPolicy(config, policy.values, policy.explicit),
+      storeKey: storeKeyFor(store.root, session, policy.values),
+      policy: policy.values,
+      explicit: policy.explicit,
+      rejected: policy.rejected,
+    }
+  }
 
   ctx.tools.register({
     name: 'context_recall',
@@ -126,9 +144,15 @@ export function registerTools(ctx, { config, store, telemetry }) {
     },
     isConcurrencySafe: () => true,
     async execute(args, exec) {
-      const sessionId = String(exec.agent?.session?.id ?? '')
-      if (sessionId === '') throw new Error('context_recall needs a calling agent session; it cannot run outside one')
-      return lossless(recallOriginal(store, sessionId, args, limits))
+      const session = exec.agent?.session
+      if (session === undefined || session === null) {
+        throw new Error('context_recall needs a calling agent session; it cannot run outside one')
+      }
+      const live = liveFor(session)
+      if (sessionScope(session).isSubagent && live.allowSubagentRecall === false) {
+        return lossless({ id: args?.id, found: false, note: 'policy: recall is disabled for subagents (subagents.allowRecall)' })
+      }
+      return lossless(recallOriginal(store, live.storeKey, args, { budgetChars: live.recallBudgetChars }))
     },
   })
 
@@ -183,6 +207,7 @@ export function registerTools(ctx, { config, store, telemetry }) {
           {
             stored: value.stored,
             storeRoot: value.storeRoot,
+            cardLedger: value.cardLedger,
             enabled: value.enabled,
             stale: value.staleCandidates ?? [],
           },
@@ -190,16 +215,19 @@ export function registerTools(ctx, { config, store, telemetry }) {
       }],
     },
     isConcurrencySafe: () => true,
-    async execute(_args, exec) {
+    async execute(args, exec) {
       const session = exec.agent?.session
       if (session === undefined) throw new Error('context_lanes needs a calling agent session; it cannot run outside one')
+      const live = liveFor(session)
       const measurement = measureSession(session)
       const counts = telemetry.stats()
       return lossless({
         ...measurement,
-        stored: store.inventory(String(session.id)),
+        stored: store.inventory(live.storeKey),
+        cardLedger: args?.cards === true ? store.ledger(live.storeKey, 40) : [],
         storeRoot: store.root,
-        enabled: config.enabled,
+        storeKey: live.storeKey,
+        enabled: live.enabled,
         landed: counts.landed,
         charsSaved: counts.charsSaved,
         passes: counts.passes,
@@ -281,9 +309,85 @@ export function registerTools(ctx, { config, store, telemetry }) {
       if (session === undefined || session === null) {
         throw new Error('context_supersede requires a session; it only runs inside an agent turn')
       }
-      const result = supersede(session, config, store, args ?? {})
+      const result = supersede(session, liveFor(session), store, args ?? {})
       if (result.ok === true && result.alreadyDone !== true) telemetry.recordTombstone?.(result.saved ?? 0)
       return lossless(result)
+    },
+  })
+
+  ctx.tools.register({
+    name: 'context_policy',
+    description:
+      'Read or change how context classification behaves at runtime — how many cards a step may make, how big a card '
+      + 'may be, the L3 lane budget, whether subagents may make cards, and whether subagents share the index. '
+      + 'Call with no arguments to read; pass "set" to change keys; pass "reset" to put keys back to their defaults. '
+      + 'Changes apply from the next step and survive reloads. This is the same document a settings page edits.',
+    parameters: {
+      type: 'object',
+      properties: {
+        set: {
+          type: 'object',
+          description: 'Flat key/value pairs to change, e.g. {"cards.maxPerStep": 3, "sharing.scope": "family"}.',
+          additionalProperties: true,
+        },
+        reset: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Keys to put back to their default values.',
+        },
+      },
+      additionalProperties: false,
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          ok: { type: 'boolean' },
+          path: { type: 'string' },
+          changed: { type: 'array', items: { type: 'string' } },
+          rejected: { type: 'array', items: { type: 'object', properties: { key: { type: 'string' }, note: { type: 'string' } } } },
+          values: { type: 'object', additionalProperties: true },
+          explicit: { type: 'array', items: { type: 'string' } },
+          schema: { type: 'object', additionalProperties: true },
+        },
+      },
+      render: (_args, value) => {
+      const lines = [value.changed?.length > 0
+        ? `[context_policy] ${value.changed.length} key(s) updated`
+        : '[context_policy] no change']
+      if (value.changed?.length > 0) lines.push(`  changed: ${value.changed.join(', ')}`)
+      for (const entry of value.rejected ?? []) lines.push(`  rejected ${entry.key}: ${entry.note}`)
+      lines.push('')
+      lines.push('effective policy (default unless listed as set):')
+      const explicit = new Set(value.explicit ?? [])
+      for (const [key, spec] of Object.entries(value.schema ?? {})) {
+        const mark = explicit.has(key) ? 'set' : 'default'
+        lines.push(`  ${key.padEnd(24)} ${String(value.values?.[key] ?? spec.default).padEnd(10)} ${mark}`)
+      }
+      lines.push('')
+      lines.push(`document: ${value.path}`)
+      return [{ type: 'text', text: lines.join('\n') }]
+      },
+    },
+    isConcurrencySafe: () => false,
+    async execute(args) {
+      const patch = {}
+      if (args?.set !== undefined && args.set !== null) {
+        if (typeof args.set !== 'object' || Array.isArray(args.set)) throw new Error('`set` must be an object of policy keys')
+        Object.assign(patch, args.set)
+      }
+      for (const key of args?.reset ?? []) patch[`reset.${key}`] = true
+      const hasPatch = Object.keys(patch).length > 0
+      const write = hasPatch ? writePolicy(store.root, patch) : readPolicy(store.root)
+      return lossless({
+        ok: (write.rejected?.length ?? 0) === 0,
+        path: policyPathOf(store.root),
+        changed: write.changed ?? [],
+        rejected: write.rejected ?? [],
+        values: write.values,
+        explicit: write.explicit ?? [],
+        schema: POLICY_SCHEMA,
+      })
     },
   })
 }

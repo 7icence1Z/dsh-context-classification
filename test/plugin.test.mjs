@@ -41,7 +41,7 @@ test('plugin: identity and injected services are stable', () => {
 test('plugin: registers every tool and the pre-step hook', () => {
   const ctx = fakeContext()
   apply(ctx, { storeDir: mkdtempSync(join(tmpdir(), 'cc-activate-')) })
-  assert.deepEqual(ctx.tools$.map(tool => tool.name), ['context_recall', 'context_lanes', 'context_supersede'])
+  assert.deepEqual(ctx.tools$.map(tool => tool.name), ['context_recall', 'context_lanes', 'context_supersede', 'context_policy'])
   for (const tool of ctx.tools$) {
     assert.equal(typeof tool.description, 'string')
     assert.equal(tool.parameters.type, 'object')
@@ -203,6 +203,10 @@ test('plugin: every tool output survives a JSON round-trip (lossless)', async (t
   await check('supersede refused', tool('context_supersede'), tool('context_supersede').execute({ id: `u${target}`, by: `u${target}` }, exec(session)))
   await check('supersede ok', tool('context_supersede'), tool('context_supersede').execute({ id: `u${target}`, by: `u${by}` }, exec(session)))
   await check('supersede again', tool('context_supersede'), tool('context_supersede').execute({ id: `u${target}`, by: `u${by}` }, exec(session)))
+  await check('policy read', tool('context_policy'), tool('context_policy').execute({}, exec(session)))
+  await check('policy write', tool('context_policy'), tool('context_policy').execute({ set: { 'cards.maxPerStep': 3 } }, exec(session)))
+  await check('policy bad key', tool('context_policy'), tool('context_policy').execute({ set: { 'nope.nope': 1 } }, exec(session)))
+  await check('policy reset', tool('context_policy'), tool('context_policy').execute({ reset: ['cards.maxPerStep'] }, exec(session)))
   await check('lanes', tool('context_lanes'), tool('context_lanes').execute({}, exec(session)))
 
   assert.deepEqual(lost, [])

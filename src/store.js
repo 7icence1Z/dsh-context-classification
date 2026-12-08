@@ -153,6 +153,43 @@ export class OriginalStore {
   }
 
   /**
+   * Read one stored original's metadata without its text.
+   *
+   * Used by the card ledger: a card's value is that its text is *not* loaded, so
+   * the inventory must not pay for it either.
+   *
+   * @param {string} sessionId owning session.
+   * @param {number} [limit] how many records to read; the newest come first.
+   * @returns {{ id: string, kind: string, tool: string, chars: number, cardChars: number, at: number }[]} rows.
+   */
+  ledger(sessionId, limit = 200) {
+    const dir = join(this.root, safeSegment(sessionId))
+    let names
+    try {
+      names = readdirSync(dir)
+    } catch {
+      return []
+    }
+    const rows = []
+    for (const name of names.slice(-limit)) {
+      try {
+        const record = JSON.parse(readFileSync(join(dir, name), 'utf8'))
+        rows.push({
+          id: String(record.id ?? name.slice(0, -'.json'.length)),
+          kind: typeof record.kind === 'string' ? record.kind : 'tool',
+          tool: typeof record.tool === 'string' ? record.tool : '',
+          chars: Number(record.chars ?? 0),
+          cardChars: Number(record.cardChars ?? 0),
+          at: Number(record.at ?? 0),
+        })
+      } catch {
+        // A half-written record is not worth reporting; the next write fixes it.
+      }
+    }
+    return rows.sort((left, right) => right.at - left.at)
+  }
+
+  /**
    * Count and total the originals stored for one session.
    * @param {string} sessionId owning session.
    * @returns {{ count: number, chars: number }} inventory.
@@ -224,7 +261,7 @@ export class OriginalStore {
  * @param {object} value record to persist.
  * @returns {void}
  */
-function writeAtomic(target, value) {
+export function writeAtomic(target, value) {
   const dir = dirname(target)
   mkdirSync(dir, { recursive: true })
   const temp = join(dir, `.${basename(target)}.${process.pid}.tmp`)

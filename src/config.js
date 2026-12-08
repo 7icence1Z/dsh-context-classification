@@ -22,6 +22,7 @@ export const DEFAULTS = Object.freeze({
   keepRecentResults: 2,
   /** Upper bound on replacements landed during one model step. */
   maxCardsPerPass: 6,
+  maxCardsPerSession: 0,
   /** Card-ify above this even when the result is still recent; 0 disables. */
   hardLimitChars: 60000,
   /** Head kept for a hard-limit card. */
@@ -55,6 +56,7 @@ const NUMBER_FIELDS = [
   'headChars',
   'tailChars',
   'keepRecentResults',
+  'maxCardsPerSession',
   'maxCardsPerPass',
   'hardLimitChars',
   'hardLimitHeadChars',
