@@ -71,6 +71,9 @@ export function archiveIntent(session, store, clock = { now: () => Date.now() },
   const sessionId = String(key)
   const archived = []
   for (const found of surfaceMessages(session)) {
+    // An anchored summary copy carries the person's lane text plus the archive
+    // line; archiving it again would store a summary as if it were their words.
+    if (String(found.text ?? '').includes(ANCHOR_MARK)) continue
     if (found.sourceKind !== undefined && found.sourceKind !== 'user') continue
     const id = cardId(found.seq, 'u')
     if (store.readLocal(sessionId, id) !== null) continue
@@ -127,6 +130,12 @@ export function anchorSummaries(session, store, config, key = String(session.id)
       'user/message',
       {
         ...found.event.data,
+        // The anchor is appended long after the compaction transaction closed, so
+        // it must not keep the checkpoint source: the session format only accepts
+        // a `compact-checkpoint` message inside its own compaction/start..end
+        // window, and a late copy makes the whole log unloadable
+        // ("compaction checkpoint has no matching compaction/start").
+        source: { kind: 'user' },
         content: [{ type: 'text', text: `${found.text}\n\n${line}` }, ...rich],
       },
       { surfaceOp: { op: 'replace', startSeq: found.seq, endSeq: found.seq }, sourceEventSeqs: [found.seq] },

@@ -80,6 +80,33 @@ test('anchors: a checkpoint names the archived messages it absorbed', (t) => {
   assert.equal(checkpoint.type, 'user/message')
 })
 
+test('anchors: the copy never claims to be a checkpoint', (t) => {
+  const store = makeStore(t)
+  const session = new FakeSession()
+  session.pushUser('Only touch src/.')
+  const absorbed = session.nodes.slice()
+  archiveIntent(session, store)
+  dropFromSurface(session, absorbed)
+  session.pushUser('# Summary\n\nEdited src/.', { source: { kind: 'compact-checkpoint', compactionId: 'c1' } })
+
+  anchorSummaries(session, store, config)
+
+  // A session log only accepts a `compact-checkpoint` message inside its own
+  // compaction/start..end window. This copy is written after that window closed,
+  // so keeping the source kind rewrote a healthy log into an unloadable one
+  // ("compaction checkpoint has no matching compaction/start"). Exactly one
+  // checkpoint may ever exist on the log: the one compaction itself wrote.
+  const checkpoints = session.events.filter(event => event.data?.source?.kind === 'compact-checkpoint')
+  assert.equal(checkpoints.length, 1, 'only the original checkpoint survives')
+  const checkpointSeq = checkpoints[0].seq
+  assert.equal(session.events[checkpointSeq].type, 'user/message')
+
+  const copies = session.events.filter(event => event.surfaceOp !== undefined && event.seq > checkpointSeq)
+  assert.equal(copies.length, 1)
+  assert.equal(copies[0].data.source.kind, 'user')
+  assert.equal('compactionId' in copies[0].data.source, false, 'the id would collide with the original transaction')
+})
+
 test('anchors: a second run does not stack anchor lines', (t) => {
   const store = makeStore(t)
   const session = new FakeSession()

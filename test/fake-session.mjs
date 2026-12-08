@@ -50,11 +50,14 @@ export class FakeSession {
       if (startSeq >= seq) throw new Error('surface replacement must reference an earlier event')
       const original = this.events[startSeq]
       if (original?.type !== type) throw new Error('replacement must target a current node of the same type')
-      const strip = candidate => (type === 'user/message'
-        ? { ...candidate.data, content: null }
-        : { ...candidate.data, message: { ...candidate.data.message, content: null } })
-      if (JSON.stringify(strip(original)) !== JSON.stringify(strip({ data }))) {
-        throw new Error(`${type} surface replacement may change only content`)
+      // The real session only pins the rest of a `tool/result` rewrite
+      // (`surface.ts` assertToolResultRewrite). A `user/message` replacement may
+      // change its source as well, which is what the anchor copy relies on.
+      if (type === 'tool/result') {
+        const strip = candidate => ({ ...candidate.data, message: { ...candidate.data.message, content: null } })
+        if (JSON.stringify(strip(original)) !== JSON.stringify(strip({ data }))) {
+          throw new Error('tool/result surface replacement may change only content')
+        }
       }
       if (!Array.isArray(opts.sourceEventSeqs)
         || opts.sourceEventSeqs.length !== 1

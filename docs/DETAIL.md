@@ -192,3 +192,24 @@ original 412 chars stored verbatim: context_recall {"id": "u12"}
 3. **未答复 = 不许藏。** 判断依据是目标节点之后是否已有助手消息或工具结果。“刚说完的话”若还没被读到就被换成卡片，等于静默撤回一条指令——这比省 token 重要得多。这条规则来自 `dsh-progress-union` 的 `userEdits` 硬约束：用户的改动优先于模型自己的计划，不能被剪进摘要里。
 
 V1 的 L1 仍是“一字不动”；墓碑只在模型显式调用时发生，因此默认行为零风险。
+
+## 13. 锚定副本不能冒充压缩检查点
+
+上线后出现过一个比“多花 token”严重得多的失败：会话**打不开**。
+
+```
+SessionFormatError: compaction checkpoint has no matching compaction/start
+```
+
+规则本身很短：一条 `source.kind === 'compact-checkpoint'` 的 `user/message` 只允许存在于自己的 `compaction/start → compaction/end` 窗口内。窗口外再多一条，整份日志就不是“丢一条”，而是**整会话无法加载**。
+
+`src/anchors.js` 的锚定副本正好踩在这里：它在压缩结束后（下一个回合开头）把检查点原文复制一份、尾部接上归档清单，而复制用的是 `...found.event.data`，`source.kind` 一起被带了过去。于是每次压缩后的回合都可能留下一条“窗口外的检查点”，越用越多，修完还会再犯。
+
+修法两处：
+
+1. 副本固定 `source: { kind: 'user' }`。面层的替换规则允许这样做——只有 `tool/result` 被 `assertToolResultRewrite` 限定“只能改 content”（`dsh-session/src/surface.ts:480`），`user/message` 可以改 source。
+2. 已经是锚定副本的节点（带 `[cc-l1-anchor]`）不再归档，否则会把摘要当作“用户原话”存进 L1。
+
+代价写在这里：检查点节点从此不再是 checkpoint 类型。以后若要用 `source.kind` 判断“这里的压缩边界在哪”，必须改成按表面位置判断，不能按 kind 找上一条检查点。
+
+教训：任何 `...event.data` 的复制，先问一句“这条事件的身份字段搬到窗口外还成立吗”。身份字段比内容字段危险得多——内容错了只是难看，身份错了是整个会话打不开。
