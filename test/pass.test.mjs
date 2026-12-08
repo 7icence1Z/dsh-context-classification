@@ -1,4 +1,4 @@
-﻿import assert from 'node:assert/strict'
+import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -60,7 +60,9 @@ test('pass: an old oversized result becomes a card, the newest stay verbatim', (
 test('pass: nothing is rewritten when every result is below the threshold', () => {
   const { store, cleanup } = makeStore()
   try {
-    const config = resolveConfig({ thresholdChars: 4096, keepRecentResults: 0 })
+    // l3BudgetShare: 0 isolates the threshold pass; the budget pass has its own
+    // tests, and by design it would fire on this single 4000-char result.
+    const config = resolveConfig({ thresholdChars: 4096, keepRecentResults: 0, l3BudgetShare: 0 })
     const session = new FakeSession()
     session.pushTool('read', 'call-1', 'x'.repeat(4000))
     assert.deepEqual(applyPass(session, config, store).landed, [])

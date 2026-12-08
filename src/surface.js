@@ -93,44 +93,100 @@ export function decide(input) {
  * @param {{ now?: () => number }} [clock] time source, injectable for tests.
  * @returns {{ landed: object[], skipped: object[], charsSaved: number }} pass outcome.
  */
-export function applyPass(session, config, store, clock = { now: () => Date.now() }) {
-  const landed = []
-  const skipped = []
-  let charsSaved = 0
-  if (!config.enabled) return { landed, skipped, charsSaved }
-
-  const candidates = collectResults(session)
-  if (candidates.length === 0) return { landed, skipped, charsSaved }
-  const names = toolNames(session)
-  const totals = candidates.length
-
-  for (let index = 0; index < totals; index++) {
-    if (landed.length >= config.maxCardsPerPass) break
-    const { seq, event } = candidates[index]
-    const indexFromEnd = totals - 1 - index
+/**
+ * Total characters on the surface, split into "everything" and L3.
+ * @param {object} session live session.
+ * @returns {{ all: number, tool: number }} character counts.
+ */
+function surfaceChars(session) {
+  const nodes = Array.isArray(session?.surface?.nodes) ? [...session.surface.nodes] : []
+  let all = 0
+  let tool = 0
+  for (const seq of nodes) {
+    let event
+    try {
+      event = session.eventAt(seq)
+    } catch {
+      continue
+    }
     let message
     try {
       message = session.deriveEventMessage(event)
     } catch {
       continue
     }
-    if (message === null || message === undefined || message.role !== 'tool') continue
-    const text = textOf(message.content)
-    const tool = names.get(message.toolCallId) ?? names.get(message.source?.callId) ?? ''
-    const verdict = decide({
-      text,
-      isError: message.isError === true,
-      tool,
-      indexFromEnd,
-      config,
-    })
-    if (!verdict.cardify) {
-      skipped.push({ seq, reason: verdict.reason })
-      continue
-    }
+    if (message === null || message === undefined) continue
+    const chars = codePointLength(textOf(message.content))
+    all += chars
+    if (message.role === 'tool') tool += chars
+  }
+  return { all, tool }
+}
 
+/**
+ * Run one rewrite pass over a session surface.
+ *
+ * Two passes, because they answer different questions:
+ *
+ * 1. **Threshold** — one result is an outlier (a 200 KB dump). Card it with its
+ *    head and tail, because that is what the model was reading.
+ * 2. **Budget** — L3 as a lane has outgrown its share of the window, through a
+ *    long tail of medium results no per-item threshold would ever touch. Card
+ *    the oldest ones as stubs: no excerpt, just the recall id.
+ *
+ * Both respect `maxCardsPerPass`, `keepRecentResults`, `protectedTools`, and a
+ * savings floor, so one step never invalidates more of the prefix cache than it
+ * must, and never replaces a node with something bigger.
+ *
+ * @param {object} session live session whose surface is rewritten.
+ * @param {ReturnType<import('./config.js').resolveConfig>} config resolved config.
+ * @param {import('./store.js').OriginalStore} store originals store.
+ * @param {{ now?: () => number }} [clock] time source, injectable for tests.
+ * @returns {{ landed: object[], skipped: object[], charsSaved: number }} pass outcome.
+ */
+export function applyPass(session, config, store, clock = { now: () => Date.now() }) {
+  const acc = { landed: [], skipped: [], charsSaved: 0 }
+  if (!config.enabled) return acc
+
+  const candidates = collectResults(session)
+  if (candidates.length === 0) return acc
+  const names = toolNames(session)
+  const totals = candidates.length
+
+  /**
+   * Replace one candidate with its card, or record why that was refused.
+   * @param {{ seq: number, event: object, message: object, tool: string, text: string,
+   *   headChars: number, tailChars: number, reason: string }} input the rewrite.
+   * @returns {number} characters removed from the surface, or 0 when nothing landed.
+   */
+  const land = ({ seq, event, message, tool, text, headChars, tailChars, reason }) => {
+    if (acc.landed.length >= config.maxCardsPerPass) return 0
     const id = cardId(seq)
     const chars = codePointLength(text)
+    const lines = lineCount(text)
+    const cardText = buildCard({
+      id,
+      tool,
+      chars,
+      lines,
+      turn: event.data?.turn,
+      step: event.data?.step,
+      text,
+      headChars,
+      tailChars,
+    })
+    // Defensive convergence check: a card that is not smaller than its trigger
+    // would replace one node with a worse one and re-trigger forever.
+    const cardChars = codePointLength(cardText)
+    if (cardChars >= chars) {
+      acc.skipped.push({ seq, reason: 'card would not be smaller than the result' })
+      return 0
+    }
+    const saved = chars - cardChars
+    if (saved < (reason === 'over L3 budget' ? config.minStubSavings : config.minSavingsChars)) {
+      acc.skipped.push({ seq, reason: 'savings below the floor for this pass' })
+      return 0
+    }
     store.save({
       id,
       sessionId: String(session.id),
@@ -141,42 +197,89 @@ export function applyPass(session, config, store, clock = { now: () => Date.now(
       turn: event.data?.turn ?? null,
       step: event.data?.step ?? null,
       chars,
-      lines: lineCount(text),
+      lines,
       at: clock.now(),
       text,
     })
-
-    const cardText = buildCard({
-      id,
-      tool,
-      chars,
-      lines: lineCount(text),
-      turn: event.data?.turn,
-      step: event.data?.step,
-      text,
-      headChars: verdict.headChars,
-      tailChars: verdict.tailChars,
-    })
-    // Defensive convergence check: a card that is not smaller than its trigger
-    // would replace one node with a worse one and re-trigger forever.
-    const cardChars = codePointLength(cardText)
-    if (cardChars >= chars) {
-      skipped.push({ seq, reason: 'card would not be smaller than the result' })
-      continue
-    }
     // Non-text blocks (images, structured payloads) stay visible after the
     // card: the lane only elides text it can give back verbatim.
     const rich = Array.isArray(message.content) ? message.content.filter(block => block?.type !== 'text') : []
-    const content = [{ type: 'text', text: cardText }, ...rich]
-
     session.append(
       'tool/result',
-      { ...event.data, message: { ...event.data.message, content } },
+      { ...event.data, message: { ...event.data.message, content: [{ type: 'text', text: cardText }, ...rich] } },
       { surfaceOp: { op: 'replace', startSeq: seq, endSeq: seq }, sourceEventSeqs: [seq] },
     )
-
-    landed.push({ id, seq, tool, chars, cardChars, turn: event.data?.turn ?? null })
-    charsSaved += chars - cardChars
+    acc.landed.push({ id, seq, tool, chars, cardChars, turn: event.data?.turn ?? null, reason })
+    acc.charsSaved += saved
+    return saved
   }
-  return { landed, skipped, charsSaved }
+
+  /** Read one candidate back as text, or null when it is not a tool result. */
+  const read = (seq, event) => {
+    let message
+    try {
+      message = session.deriveEventMessage(event)
+    } catch {
+      return null
+    }
+    if (message === null || message === undefined || message.role !== 'tool') return null
+    return {
+      seq,
+      event,
+      message,
+      tool: names.get(message.toolCallId) ?? names.get(message.source?.callId) ?? '',
+      text: textOf(message.content),
+    }
+  }
+
+  // Pass 1 — outliers: one result is bigger than a human would ever re-read.
+  for (let index = 0; index < totals; index++) {
+    if (acc.landed.length >= config.maxCardsPerPass) break
+    const { seq, event } = candidates[index]
+    const found = read(seq, event)
+    if (found === null) continue
+    const verdict = decide({
+      text: found.text,
+      isError: found.message.isError === true,
+      tool: found.tool,
+      indexFromEnd: totals - 1 - index,
+      config,
+    })
+    if (!verdict.cardify) {
+      acc.skipped.push({ seq, reason: verdict.reason })
+      continue
+    }
+    land({ ...found, headChars: verdict.headChars, tailChars: verdict.tailChars, reason: 'above threshold' })
+  }
+
+  // Pass 2 — lane budget: L3 as a whole has outgrown its share of the window.
+  if (config.l3BudgetShare > 0) {
+    const sizes = surfaceChars(session)
+    const ceiling = Math.floor((sizes.all * config.l3BudgetShare) / 100)
+    let over = sizes.tool - ceiling
+    if (over > 0) {
+      const fresh = collectResults(session)
+      const freshNames = toolNames(session)
+      for (let index = 0; index < fresh.length && over > 0; index++) {
+        if (acc.landed.length >= config.maxCardsPerPass) break
+        if (fresh.length - 1 - index < config.keepRecentResults) continue
+        const { seq, event } = fresh[index]
+        let message
+        try {
+          message = session.deriveEventMessage(event)
+        } catch {
+          continue
+        }
+        if (message === null || message === undefined || message.role !== 'tool') continue
+        const text = textOf(message.content)
+        if (isCardText(text)) continue
+        const tool = freshNames.get(message.toolCallId) ?? freshNames.get(message.source?.callId) ?? ''
+        if (tool !== '' && config.protectedTools.includes(tool)) continue
+        const saved = land({ seq, event, message, tool, text, headChars: 0, tailChars: 0, reason: 'over L3 budget' })
+        if (saved > 0) over -= saved
+      }
+    }
+  }
+
+  return acc
 }

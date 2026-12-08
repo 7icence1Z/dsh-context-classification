@@ -78,12 +78,11 @@ export function buildCard({ id, tool, chars, lines, turn, step, text, headChars,
     `${CARD_PREFIX}${id}] ${who} elided — ${chars.toLocaleString('en-US')} chars / ${lines.toLocaleString('en-US')} lines (${where})`,
     `Original stored verbatim outside the window. Read it: context_recall {"id": "${id}"} `
       + `— or search it: {"id": "${id}", "mode": "grep", "pattern": "..."}`,
-    `--- first ${headChars} chars ---`,
-    head,
   ]
-  if (tail.length > 0) {
-    lines$.push(`--- last ${tailChars} chars ---`, tail)
-  }
+  // A stub card keeps no excerpt: it exists because the lane is over budget, not
+  // because one result was too big. Its whole value is the recall id.
+  if (headChars > 0) lines$.push(`--- first ${headChars} chars ---`, head)
+  if (tailChars > 0 && tail.length > 0) lines$.push(`--- last ${tailChars} chars ---`, tail)
   lines$.push(`[cc-card ${id} end]`)
   return lines$.join('\n')
 }

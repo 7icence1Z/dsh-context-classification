@@ -88,6 +88,10 @@ https://github.com/7icence1Z/dsh-context-classification
     recallBudgetChars: 20000  # 单次 context_recall 返回上限
     storeDir: ''              # 默认 $DSH_HOME/storages/context-classification
     minSavingsChars: 800      # 省不出这么多字符就不改写
+    l3BudgetShare: 40         # L3 占全窗比例上限(%)，超了就把最旧的小结果也变成卡片；0 关闭
+    minStubSavings: 200       # 预算改写至少要省出这么多字符
+    l1Anchors: true           # 压缩摘要尾部挂一行“原文存档”指引
+    l1AnchorMaxIds: 12        # 这一行最多列几个 id
     enabled: true
 ```
 

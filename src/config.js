@@ -36,6 +36,18 @@ export const DEFAULTS = Object.freeze({
   storeDir: '',
   /** Skip the rewrite when it would save fewer characters than this. */
   minSavingsChars: 800,
+  /**
+   * Ceiling for L3 inside the window, as a percentage of all surface
+   * characters. Above it, the oldest small results are carded too; a per-item
+   * threshold alone never fires on a long tail of medium outputs. 0 disables.
+   */
+  l3BudgetShare: 40,
+  /** A budget pass may not card a result unless it removes at least this much. */
+  minStubSavings: 200,
+  /** Append a verbatim-recall anchor to compaction summaries; false leaves them untouched. */
+  l1Anchors: true,
+  /** How many archived message ids one anchor line lists. */
+  l1AnchorMaxIds: 12,
 })
 
 const NUMBER_FIELDS = [
@@ -49,6 +61,9 @@ const NUMBER_FIELDS = [
   'hardLimitTailChars',
   'recallBudgetChars',
   'minSavingsChars',
+  'l3BudgetShare',
+  'minStubSavings',
+  'l1AnchorMaxIds',
 ]
 
 /** Conservative card overhead: markers, size line, and the recall hint. */
@@ -81,9 +96,10 @@ export function resolveConfig(raw = {}) {
   }
 
   const config = { ...DEFAULTS }
-  if (raw.enabled !== undefined) {
-    if (typeof raw.enabled !== 'boolean') throw new Error('context-classification: `enabled` must be a boolean')
-    config.enabled = raw.enabled
+  for (const key of ['enabled', 'l1Anchors']) {
+    if (raw[key] === undefined) continue
+    if (typeof raw[key] !== 'boolean') throw new Error(`context-classification: \`${key}\` must be a boolean`)
+    config[key] = raw[key]
   }
   for (const key of NUMBER_FIELDS) {
     if (raw[key] !== undefined) config[key] = requireInteger(key, raw[key], 0)
@@ -93,6 +109,8 @@ export function resolveConfig(raw = {}) {
     throw new Error('context-classification: `maxCardsPerPass` must be >= 1')
   }
   if (config.recallBudgetChars < 500) throw new Error('context-classification: `recallBudgetChars` must be >= 500')
+  if (config.l3BudgetShare > 100) throw new Error('context-classification: `l3BudgetShare` must be a percentage (0-100)')
+  if (config.l1AnchorMaxIds < 1) throw new Error('context-classification: `l1AnchorMaxIds` must be >= 1')
   if (raw.protectedTools !== undefined) {
     if (!Array.isArray(raw.protectedTools) || raw.protectedTools.some(name => typeof name !== 'string')) {
       throw new Error('context-classification: `protectedTools` must be an array of tool names')

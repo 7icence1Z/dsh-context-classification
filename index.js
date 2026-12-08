@@ -15,6 +15,7 @@
  * @module dsh-context-classification
  */
 
+import { archiveIntent, anchorSummaries } from './src/anchors.js'
 import { resolveConfig } from './src/config.js'
 import { OriginalStore, defaultStoreRoot } from './src/store.js'
 import { applyPass } from './src/surface.js'
@@ -50,6 +51,17 @@ export function apply(ctx, rawConfig = {}) {
   ctx.on('agent/pre-step', async ({ agent, signal }, next) => {
     if (config.enabled && signal?.aborted !== true) {
       try {
+        if (config.l1Anchors) {
+          // Archive before anything can shadow the words, then point the summary
+          // at them: verbatim recall beats trusting a paraphrase.
+          const archived = archiveIntent(agent.session, store)
+          if (archived.length > 0) {
+            ctx.logger?.info?.(`context-classification: archived ${archived.length} user message(s) verbatim [${archived.join(', ')}]`)
+          }
+          for (const anchor of anchorSummaries(agent.session, store, config)) {
+            ctx.logger?.info?.(`context-classification: checkpoints cite ${anchor.ids.length} archived message(s) [${anchor.ids.join(', ')}]`)
+          }
+        }
         const result = applyPass(agent.session, config, store)
         if (result.landed.length > 0) {
           counters.landed += result.landed.length

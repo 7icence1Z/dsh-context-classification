@@ -20,6 +20,10 @@
 #       hardLimitChars: 60000     # always card-ify above this, even if recent
 #       protectedTools: []        # tool names whose output is never card-ified
 #       recallBudgetChars: 20000  # max characters one context_recall returns
+#       l3BudgetShare: 40         # L3 ceiling as a share (%) of the window; 0 disables
+#       minStubSavings: 200       # a budget rewrite must save at least this much
+#       l1Anchors: true           # anchor compaction summaries to archived originals
+#       l1AnchorMaxIds: 12        # how many ids one anchor line lists
 #       storeDir: ''              # default: $DSH_HOME/storages/context-classification
 - insert:
     - id: context-classification

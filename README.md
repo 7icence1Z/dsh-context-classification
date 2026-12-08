@@ -86,6 +86,11 @@ Override in the profile's `cordis.patch.yml` (later layers win, and a row's `con
     recallBudgetChars: 20000  # max characters one context_recall returns
     storeDir: ''              # default: $DSH_HOME/storages/context-classification
     minSavingsChars: 800      # skip a rewrite that saves less than this
+    l3BudgetShare: 40         # L3 may hold this share (%) of the window; above it the
+                              # oldest small results are carded too; 0 disables
+    minStubSavings: 200       # a budget rewrite must save at least this much
+    l1Anchors: true           # append a verbatim-archive line to compaction summaries
+    l1AnchorMaxIds: 12        # how many ids that line lists
     enabled: true
 ```
 

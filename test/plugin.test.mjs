@@ -207,3 +207,35 @@ test('plugin: every tool output survives a JSON round-trip (lossless)', async (t
 
   assert.deepEqual(lost, [])
 })
+test('plugin: the pre-step hook archives L1 and anchors the summary that absorbs it', async (t) => {
+  const { root } = withStore(t, {})
+  const ctx = fakeContext()
+  apply(ctx, { storeDir: root })
+  const tool = name => ctx.tools$.find(entry => entry.name === name)
+  const exec = session => ({ agent: { session } })
+  const preStep = ctx.listeners$.get('agent/pre-step')
+  const step = async session => preStep({ agent: { session }, signal: undefined }, () => undefined)
+
+  const session = new FakeSession()
+  session.pushUser('Keep the version at 0.1.0.')
+  await step(session)
+
+  // Archived on sight, before anything can shadow it.
+  const archived = await tool('context_recall').execute({ id: 'u0' }, exec(session))
+  assert.equal(archived.found, true)
+  assert.equal(archived.text, 'Keep the version at 0.1.0.')
+
+  // Compaction removes the turn and leaves a checkpoint behind.
+  session.nodes.splice(session.nodes.indexOf(0), 1)
+  session.pushUser('# Summary', { source: { kind: 'compact-checkpoint' } })
+  await step(session)
+
+  const checkpoint = textOf(session.deriveEventMessage(session.eventAt(session.nodes[0])).content)
+  assert.match(checkpoint, /\[cc-l1-anchor\] 1 earlier user message\(s\)/)
+  assert.match(checkpoint, /u0/)
+
+  // L1 anchors are separate from L3 cards: no tool output was touched here.
+  const report = await tool('context_lanes').execute({}, exec(session))
+  assert.equal(report.cardNodes, 0)
+  assert.equal(report.stored.count, 1)
+})

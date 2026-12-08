@@ -138,6 +138,21 @@ export class OriginalStore {
   }
 
   /**
+   * List the ids stored for one session.
+   * @param {string} sessionId owning session.
+   * @returns {string[]} ids, without the `.json` suffix.
+   */
+  ids(sessionId) {
+    let names
+    try {
+      names = readdirSync(join(this.root, safeSegment(sessionId)))
+    } catch {
+      return []
+    }
+    return names.filter(name => name.endsWith('.json')).map(name => name.slice(0, -'.json'.length))
+  }
+
+  /**
    * Count and total the originals stored for one session.
    * @param {string} sessionId owning session.
    * @returns {{ count: number, chars: number }} inventory.
