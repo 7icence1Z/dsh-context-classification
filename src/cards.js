@@ -14,25 +14,34 @@ import { splitExcerpts } from './text.js'
 /** First characters of every card; also the idempotence marker. */
 export const CARD_PREFIX = '[cc-card '
 
+/** Lane prefix for a card id: one letter, so `u12` and `r12` never collide. */
+export const PREFIX_BY_TYPE = Object.freeze({
+  'tool/result': 'r',
+  'user/message': 'u',
+  'assistant/message': 'a',
+  'system/message': 's',
+})
+
 /**
  * Stable recall id for one surface node. The session log is append-only, so a
  * seq identifies the original forever, and a forked session inherits the same
  * card text with the same id.
  * @param {number} seq the shadowed event's seq.
+ * @param {string} [prefix] lane prefix, `r` (tool result) by default.
  * @returns {string} recall id, e.g. `r4213`.
  */
-export function cardId(seq) {
-  return `r${seq}`
+export function cardId(seq, prefix = 'r') {
+  return `${prefix}${seq}`
 }
 
 /**
  * Parse a recall id back to a surface seq.
- * @param {string} id `r4213`, `4213`, or `  r4213 ` .
+ * @param {string} id `r4213`, `u31`, `4213`, or `  r4213 ` .
  * @returns {number | undefined} the seq, or undefined when malformed.
  */
 export function parseCardId(id) {
   if (typeof id !== 'string') return undefined
-  const match = /^\s*r?(\d{1,12})\s*$/i.exec(id)
+  const match = /^\s*[a-z]?(\d{1,12})\s*$/i.exec(id)
   if (match === null) return undefined
   const seq = Number(match[1])
   return Number.isSafeInteger(seq) ? seq : undefined
@@ -77,4 +86,53 @@ export function buildCard({ id, tool, chars, lines, turn, step, text, headChars,
   }
   lines$.push(`[cc-card ${id} end]`)
   return lines$.join('\n')
+}
+
+/** Clip a quoted line so a tombstone never quotes more than it removed. */
+export function gist(text, limit = 160) {
+  const flat = String(text).replace(/\s+/g, ' ').trim()
+  if (flat.length <= limit) return flat
+  return `${Array.from(flat).slice(0, limit).join('')}…`
+}
+
+/**
+ * Build a tombstone: the card left in place of a message that a later message
+ * overrode.
+ *
+ * Two shapes, because they mean different things:
+ * - `superseded` — the whole statement is dead; do not follow it.
+ * - `narrowed` — part of it still applies; follow the remainder, not the rest.
+ *
+ * The superseder is always named, so a later turn can explain why the agent
+ * stopped following an instruction, and so the link stays auditable.
+ *
+ * @param {object} input tombstone facts.
+ * @param {string} input.id target id, e.g. `u12`.
+ * @param {'superseded'|'narrowed'} input.kind which relation holds.
+ * @param {string} input.byId superseding id, e.g. `u31`.
+ * @param {string} input.byGist clipped text of the superseding message.
+ * @param {number} input.byTurn turn of the superseding message.
+ * @param {string} [input.scope] non-empty scope for `narrowed`.
+ * @param {string} [input.reason] optional recorded reason.
+ * @param {number} input.chars original code-point length.
+ * @param {string} [input.role] `user` or `assistant`.
+ * @returns {string} tombstone text.
+ */
+export function buildTombstoneCard({ id, kind, byId, byGist, byTurn, scope, reason, chars, role }) {
+  const who = role === 'assistant' ? 'assistant message' : 'user message'
+  const where = Number.isFinite(byTurn) ? ` (turn ${byTurn})` : ''
+  const lines = kind === 'narrowed'
+    ? [
+        `${CARD_PREFIX}${id} · narrowed] ${who} narrowed by ${byId}${where}`,
+        `still in force: everything outside the scope below`,
+        `scope: ${scope}`,
+        `narrowed by ${byId}: "${byGist}"`,
+      ]
+    : [
+        `${CARD_PREFIX}${id} · superseded] ${who} superseded by ${byId}${where}`,
+        `now in force: "${byGist}"`,
+      ]
+  if (typeof reason === 'string' && reason.trim() !== '') lines.push(`reason: ${gist(reason, 120)}`)
+  lines.push(`original ${chars.toLocaleString('en-US')} chars stored verbatim: context_recall {"id": "${id}"}`)
+  return lines.join('\n')
 }

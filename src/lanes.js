@@ -84,7 +84,10 @@ export function laneOfBlock(block, role, sourceKind) {
   if (block === null || typeof block !== 'object') return 'other'
   const type = typeof block.type === 'string' ? block.type : ''
   if (type === 'text') {
-    if (role === 'tool') return isCardText(block.text ?? '') ? 'cards' : 'tool-output'
+    // A card belongs to the lane that replaced it, not to the lane it came
+    // from: otherwise the report would claim L3 is huge after it was fixed.
+    if (isCardText(block.text ?? '')) return 'cards'
+    if (role === 'tool') return 'tool-output'
     if (role === 'user') return sourceKind === undefined || sourceKind === 'user' ? 'user' : 'summary'
     if (role === 'assistant') return 'assistant'
     if (role === 'system') return 'system'
@@ -110,6 +113,7 @@ export function laneOfBlock(block, role, sourceKind) {
  *   totalTokens: number,
  *   nodes: number,
  *   cardNodes: number,
+ *   tombstoneNodes: number,
  * }} measurement.
  */
 export function measureSession(session) {
@@ -118,6 +122,7 @@ export function measureSession(session) {
   let totalTokens = 0
   let nodes = 0
   let cardNodes = 0
+  let tombstoneNodes = 0
 
   const seqs = Array.isArray(session?.surface?.nodes) ? session.surface.nodes : []
   for (const seq of seqs) {
@@ -149,6 +154,7 @@ export function measureSession(session) {
       if (chars > primaryChars) { primaryChars = chars; primary = lane }
     }
     if (primary === 'cards') cardNodes++
+    if (/^\[cc-card [^\]]*· (?:superseded|narrowed)\]/.test(textOf(blocks))) tombstoneNodes++
     totalChars += messageChars
     totalTokens += estimateTokens(textOf(blocks))
   }
@@ -161,13 +167,14 @@ export function measureSession(session) {
     chars: totals.get(lane.key)?.chars ?? 0,
     tokens: totals.get(lane.key)?.tokens ?? 0,
   }))
-  return { lanes, totalChars, totalTokens, nodes, cardNodes }
+  return { lanes, totalChars, totalTokens, nodes, cardNodes, tombstoneNodes }
 }
 
 /**
  * Render a measurement as a fixed-width report for the model and the person.
  * @param {ReturnType<typeof measureSession>} measurement measured lanes.
- * @param {{ stored: { count: number, chars: number }, storeRoot: string, enabled: boolean }} extra store facts.
+ * @param {{ stored: { count: number, chars: number }, storeRoot: string, enabled: boolean,
+ *   stale?: { id: string, turn: number | null, gist: string }[] }} extra store facts.
  * @returns {string} report text.
  */
 export function formatReport(measurement, extra) {
@@ -186,10 +193,19 @@ export function formatReport(measurement, extra) {
     )
   }
   lines.push('')
-  lines.push(`index cards on the surface: ${measurement.cardNodes}`)
+  lines.push(`index cards on the surface: ${measurement.cardNodes} (of which supersession tombstones: ${measurement.tombstoneNodes})`)
   lines.push(`originals stored for this session: ${extra.stored.count} (${extra.stored.chars.toLocaleString('en-US')} chars)`)
   lines.push(`store: ${extra.storeRoot}`)
   lines.push(`rewriting: ${extra.enabled ? 'enabled' : 'disabled'}`)
+  const stale = Array.isArray(extra.stale) ? extra.stale : []
+  if (stale.length > 0) {
+    lines.push('')
+    lines.push('L1 change candidates (wording only — nothing was changed; record it with context_supersede):')
+    for (const entry of stale) {
+      const where = entry.turn === null || entry.turn === undefined ? '' : ` (turn ${entry.turn})`
+      lines.push(`  ${entry.id}${where}: ${entry.gist}`)
+    }
+  }
   lines.push('')
   lines.push('Token counts are estimates (CJK ≈ 0.55, Latin ≈ 1/3.6 per character); the harness token meter remains authoritative.')
   return lines.join('\n')

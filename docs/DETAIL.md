@@ -117,7 +117,7 @@ session.append('tool/result', { ...event.data, message: { ...event.data.message,
 
 ## 12. 层内变化：顺序、覆盖、移出
 
-V1 假定“层 = 一堆同类消息”。真实会话里层内会变：用户先说“可以这样做”，几个回合后说“不许这样做”。这一节把三个被混为一谈的问题拆开，并规定 V1 之后的扩展方向。
+V1 最初假定“层 = 一堆同类消息”。真实会话里层内会变：用户先说“可以这样做”，几个回合后说“不许这样做”。这一节把三个被混为一谈的问题拆开，并记录最终实现（`context_supersede`，§12.5）。
 
 ### 12.1 三个不同的问题
 
@@ -175,12 +175,20 @@ original 412 chars stored verbatim: context_recall {"id": "u12"}
 3. **可撤销**：撤销覆盖 = 再写一个替换事件，把原内容放回去（同一个 seq 契约，天然支持）。
 4. **顺序不动**：墓碑留在原位，不前移不后移，时间线保持可读。
 
-### 12.5 对实现的增量
+### 12.5 已实现的部分
 
-- `src/cards.js`：加 `buildTombstoneCard()`，两种措辞（superseded / narrowed）；
-- `src/store.js`：记录加 `supersededBy` / `narrowedTo` / `scope` / `supersededAt` 字段，原文不动；
-- `src/tools.js`：加一个 `context_supersede({id, by, scope, reason})`，写入链接并落下墓碑替换（同一个 `surfaceOp.replace` 契约，只换 `content`）；
-- `src/lanes.js`：报告加一行“L1 陈旧候选”，只列不判——把“哪条可能已失效”交给模型，插件不做语义判断；
-- 约 120 行，不改任何现有不变式。
+07 层落在 `src/supersede.js`，工具名 `context_supersede`：
 
-V1 保持现状（L1 一字不动）是安全的：它没有任何错误行为，只是没有提供“记账”的手段。是否启用覆盖层，取决于上面 12.4 里选哪种判断来源。
+- `src/cards.js`：`buildTombstoneCard()`，两种措辞（superseded / narrowed）；id 前缀按层分配（`r` 工具输出、`u` 用户、`assistant` 用 `a`），`parseCardId` 接受任意单字母前缀；
+- `src/store.js`：`mark()` 只合并 `record.supersede` 元数据，**绝不改写 `record.text`**；`save()` 首写优先，升级链接时不再写第二份原文；
+- `src/supersede.js`：作用域决定关系（非空 → narrowed）、未答复指令拒绝、更晚消息可升级、工具输出与 `source.kind !== 'user'` 的注入消息拒绝、卡片 id 可反查当前节点（墓碑换 seq 后仍能用 `u12` 再次调用）；
+- `src/tools.js`：`context_supersede({id, by, scope, reason})`；
+- `src/lanes.js`：报告加墓碑计数和“L1 陈旧候选”清单（只列不判）。
+
+三处实现上的细节，值得写下来：
+
+1. **版本号就是 seq。** 覆盖关系天然构成有向边 `u12 → u31`，而 seq 单调，所以“谁更新”可以用整数比较判定，不需要额外 revision 计数器。只有升级（新 `by` 比记录的更晚）才允许重写墓碑，旧链接不能被更早的消息覆盖回去。
+2. **墓碑的代价可能是负的。** 原文 21 字符、墓碑 146 字符时会净亏 125 字符。插件不隐藏这一点：返回 `saved` 为负并置 `grew: true`，说明这是为正确性付的钱。若以后要在短句频繁翻转的会话里省这笔钱，正确做法是只记 link、不落墓碑（配置项一行即可），而不是把墓碑压到不可读。
+3. **未答复 = 不许藏。** 判断依据是目标节点之后是否已有助手消息或工具结果。“刚说完的话”若还没被读到就被换成卡片，等于静默撤回一条指令——这比省 token 重要得多。这条规则来自 `dsh-progress-union` 的 `userEdits` 硬约束：用户的改动优先于模型自己的计划，不能被剪进摘要里。
+
+V1 的 L1 仍是“一字不动”；墓碑只在模型显式调用时发生，因此默认行为零风险。

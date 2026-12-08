@@ -67,6 +67,7 @@ export function recallOriginal(store, sessionId, request, limits) {
     }
   }
   const record = hit.record
+  const kind = typeof record.kind === 'string' ? record.kind : 'tool'
   const fullText = typeof record.text === 'string' ? record.text : ''
   const chars = codePointLength(fullText)
   const budget = limits.budgetChars
@@ -76,7 +77,7 @@ export function recallOriginal(store, sessionId, request, limits) {
   if (mode === 'grep') {
     const pattern = typeof request.pattern === 'string' ? request.pattern : ''
     if (pattern === '') {
-      return { id, found: true, tool: record.tool, chars, lines: record.lines, note: 'mode "grep" needs a `pattern`' }
+      return { id, found: true, tool: record.tool, kind, chars, lines: record.lines, note: 'mode "grep" needs a `pattern`' }
     }
     let matcher
     let literal = false
@@ -106,6 +107,7 @@ export function recallOriginal(store, sessionId, request, limits) {
       id,
       found: true,
       tool: record.tool,
+      kind,
       chars,
       lines: record.lines,
       matches,
@@ -123,6 +125,7 @@ export function recallOriginal(store, sessionId, request, limits) {
       id,
       found: true,
       tool: record.tool,
+      kind,
       chars,
       lines: record.lines,
       text,
@@ -134,7 +137,7 @@ export function recallOriginal(store, sessionId, request, limits) {
 
   // full: the whole text when it fits, otherwise head/tail of the budget.
   if (chars <= budget) {
-    return { id, found: true, tool: record.tool, chars, lines: record.lines, text: fullText, truncated: false, source }
+    return { id, found: true, tool: record.tool, kind, chars, lines: record.lines, text: fullText, truncated: false, source }
   }
   if (request.offset !== undefined || request.limit !== undefined) {
     const offset = clampInt(request.offset, 0, 0, Math.max(0, chars))
@@ -143,6 +146,7 @@ export function recallOriginal(store, sessionId, request, limits) {
       id,
       found: true,
       tool: record.tool,
+      kind,
       chars,
       lines: record.lines,
       text: sliceCodePoints(fullText, offset, offset + limit),
@@ -160,6 +164,7 @@ export function recallOriginal(store, sessionId, request, limits) {
     id,
     found: true,
     tool: record.tool,
+    kind,
     chars,
     lines: record.lines,
     text,

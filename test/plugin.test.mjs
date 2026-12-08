@@ -37,10 +37,10 @@ test('plugin: identity and injected services are stable', () => {
   assert.deepEqual(inject, ['tools'])
 })
 
-test('plugin: registers both tools and the pre-step hook', () => {
+test('plugin: registers every tool and the pre-step hook', () => {
   const ctx = fakeContext()
   apply(ctx, { storeDir: mkdtempSync(join(tmpdir(), 'cc-activate-')) })
-  assert.deepEqual(ctx.tools$.map(tool => tool.name), ['context_recall', 'context_lanes'])
+  assert.deepEqual(ctx.tools$.map(tool => tool.name), ['context_recall', 'context_lanes', 'context_supersede'])
   for (const tool of ctx.tools$) {
     assert.equal(typeof tool.description, 'string')
     assert.equal(tool.parameters.type, 'object')
@@ -109,4 +109,42 @@ test('plugin: disabled turns the hook into a pass-through', async (t) => {
 test('plugin: bad config fails at activation, not mid-turn', () => {
   const ctx = fakeContext()
   assert.throws(() => apply(ctx, { nope: 1 }), /unknown config key/)
+})
+
+test('plugin: context_supersede runs through the registry and shows up in context_lanes', async (t) => {
+  const { root } = withStore(t, {})
+  const ctx = fakeContext()
+  apply(ctx, { storeDir: root })
+  const tool = name => ctx.tools$.find(entry => entry.name === name)
+
+  const session = new FakeSession()
+  const target = session.pushUser('You may rewrite src/ freely.').seq
+  session.pushAssistant('Sure.')
+  session.pushTool('pwsh', 'call-1', 'ok', {})
+  const by = session.pushUser('改为不要动 src/。').seq
+
+  const refused = await tool('context_supersede').execute({ id: `u${by}`, by: `u${target}` }, { agent: { session } })
+  assert.equal(refused.ok, false)
+
+  const result = await tool('context_supersede').execute({ id: `u${target}`, by: `u${by}` }, { agent: { session } })
+  assert.equal(result.ok, true)
+  assert.equal(result.kind, 'superseded')
+  assert.match(
+    tool('context_supersede').output.render(result),
+    new RegExp(`\\[context_supersede u${target} · superseded\\]`),
+  )
+
+  const report = await tool('context_lanes').execute({}, { agent: { session } })
+  assert.equal(report.tombstoneNodes, 1)
+  assert.equal(report.landed, 1)
+  assert.equal(report.stored.count, 1)
+  const rendered = tool('context_lanes').output.render({}, report)[0].text
+  assert.match(rendered, /supersession tombstones: 1/)
+
+  // The scan never points at the newest message; once another turn starts, the
+  // reversal becomes a candidate.
+  session.pushAssistant('ok')
+  session.pushUser('顺便跑一下测试')
+  const later = await tool('context_lanes').execute({}, { agent: { session } })
+  assert.deepEqual(later.staleCandidates.map(candidate => candidate.id), [`u${by}`])
 })

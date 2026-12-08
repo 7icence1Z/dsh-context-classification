@@ -10,6 +10,7 @@
 
 import { recallOriginal } from './recall.js'
 import { formatReport, measureSession } from './lanes.js'
+import { staleCandidates, supersede } from './supersede.js'
 
 /**
  * Render one recall result as model-facing text.
@@ -24,8 +25,11 @@ export function renderRecall(value) {
     return [{ type: 'text', text: lines.join('\n') }]
   }
   const source = value.source !== undefined && value.source !== 'local' ? ` · inherited from session ${value.source}` : ''
+  const label = value.kind === 'user' || value.kind === 'assistant'
+    ? `${value.kind} message`
+    : value.tool === '' || value.tool === undefined ? 'tool output' : `${value.tool} output`
   lines.push(
-    `[context_recall ${value.id}] ${value.tool === '' || value.tool === undefined ? 'tool output' : `${value.tool} output`}`
+    `[context_recall ${value.id}] ${label}`
     + ` · ${(value.chars ?? 0).toLocaleString('en-US')} chars · ${(value.lines ?? 0).toLocaleString('en-US')} lines${source}`,
   )
   if (value.matches !== undefined) {
@@ -120,6 +124,7 @@ export function registerTools(ctx, { config, store, telemetry }) {
           totalChars: { type: 'integer' },
           totalTokens: { type: 'integer' },
           cardNodes: { type: 'integer' },
+          tombstoneNodes: { type: 'integer' },
           lanes: {
             type: 'array',
             items: {
@@ -144,8 +149,20 @@ export function registerTools(ctx, { config, store, telemetry }) {
       render: (_args, value) => [{
         type: 'text',
         text: formatReport(
-          { lanes: value.lanes, totalChars: value.totalChars, totalTokens: value.totalTokens, nodes: value.nodes, cardNodes: value.cardNodes },
-          { stored: value.stored, storeRoot: value.storeRoot, enabled: value.enabled },
+          {
+            lanes: value.lanes,
+            totalChars: value.totalChars,
+            totalTokens: value.totalTokens,
+            nodes: value.nodes,
+            cardNodes: value.cardNodes,
+            tombstoneNodes: value.tombstoneNodes ?? 0,
+          },
+          {
+            stored: value.stored,
+            storeRoot: value.storeRoot,
+            enabled: value.enabled,
+            stale: value.staleCandidates ?? [],
+          },
         ),
       }],
     },
@@ -163,7 +180,82 @@ export function registerTools(ctx, { config, store, telemetry }) {
         landed: counts.landed,
         charsSaved: counts.charsSaved,
         passes: counts.passes,
+        staleCandidates: staleCandidates(session, store),
       }
+    },
+  })
+
+  ctx.tools.register({
+    name: 'context_supersede',
+    description:
+      'Record that a later message in this session overrides an earlier one, and replace the earlier text with a one-line tombstone. '
+      + 'Both messages stay in their original order, so the newest statement is still read last; what this adds is that the dead text stops '
+      + 'competing for attention, while its original stays recallable through context_recall. '
+      + 'Use it when the person changes their mind: "you can do X" then "never do X". The target must be a user or assistant message (tool '
+      + 'output is carded automatically) that the agent has already answered. A non-empty `scope` records the weaker relation — narrowing: '
+      + 'only the part inside the scope is void, the rest still applies. Nothing is deleted, and the tombstone names the message that '
+      + 'overrides it, so a later turn can audit the change.',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: {
+          type: 'string',
+          description: 'Id of the message to tombstone: lane prefix plus surface seq, e.g. "u12". context_lanes lists candidates.',
+        },
+        by: {
+          type: 'string',
+          description: 'Id of the later message that overrides it, e.g. "u31". Must be newer than `id`.',
+        },
+        scope: {
+          type: 'string',
+          description:
+            'Optional. The part that is now void. Leave empty when the whole statement is void (superseded); set it when only part of it '
+            + 'is void (narrowed), e.g. "changing src/".',
+        },
+        reason: {
+          type: 'string',
+          description: 'Optional one-line reason kept in the store for audit; not shown in the window.',
+        },
+      },
+      required: ['id', 'by'],
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          ok: { type: 'boolean', description: 'False when the request was refused; `note` says why.' },
+          id: { type: 'string', description: 'Target id that was tombstoned.' },
+          by: { type: 'string', description: 'Superseding id recorded in the link.' },
+          kind: { type: 'string', description: 'superseded (whole statement void) or narrowed (only `scope` is void).' },
+          chars: { type: 'number', description: 'Code-point length of the original text.' },
+          tombstoneChars: { type: 'number', description: 'Code-point length of the tombstone that replaced it.' },
+          saved: { type: 'number', description: 'Characters removed from the window; negative when a short statement costs more to tombstone than it occupied.' },
+          grew: { type: 'boolean', description: 'True when this tombstone made the window slightly larger.' },
+          alreadyDone: { type: 'boolean', description: 'True when the link was already recorded as at least this new.' },
+          note: { type: 'string', description: 'Plain explanation of the outcome.' },
+        },
+        required: ['ok'],
+        additionalProperties: false,
+      },
+      render: value => [
+        value.ok === false
+          ? `[context_supersede refused] ${value.note ?? 'no reason given'}`
+          : `[context_supersede ${value.id} · ${value.kind}] overridden by ${value.by}`
+            + (value.alreadyDone === true
+              ? ' — already recorded, nothing changed'
+              : ` · ${(value.saved ?? 0).toLocaleString('en-US')} chars`),
+        ...(value.ok === false ? [] : [`original kept verbatim: context_recall {"id": "${value.id}"}`]),
+      ].join('\n'),
+    },
+    isConcurrencySafe: () => true,
+    async execute(args, exec) {
+      const session = exec.agent?.session
+      if (session === undefined || session === null) {
+        throw new Error('context_supersede requires a session; it only runs inside an agent turn')
+      }
+      const result = supersede(session, config, store, args ?? {})
+      if (result.ok === true && result.alreadyDone !== true) telemetry.recordTombstone?.(result.saved ?? 0)
+      return result
     },
   })
 }

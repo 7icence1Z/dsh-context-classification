@@ -1,17 +1,30 @@
 /**
  * Minimal stand-in for the harness Session, used by the tests only.
  *
- * It enforces the same surface contract the real session enforces: a
- * `tool/result` replacement covers exactly one current node, keeps every field
- * except `message.content`, and cites the shadowed seq through
- * `sourceEventSeqs`. A plugin change that breaks the contract fails here rather
- * than in a live turn.
+ * It enforces the subset of the surface contract that this plugin relies on, in
+ * the shape real logs use (verified against `session.v4.jsonl.zstd`):
+ *
+ * - `user/message` data *is* the message (`{ id, role, content, source }`);
+ *   every other surface event nests it under `data.message`.
+ * - a replacement covers exactly one current node of the same type, keeps every
+ *   field except `content`, cites the shadowed seq through `sourceEventSeqs`,
+ *   and points at an earlier event.
+ * - only surface-eligible types may join the surface at all.
+ *
+ * The real session relaxes the content-only rule for non-`tool/result` types;
+ * this fake applies it everywhere, which is stricter than the harness, so a
+ * plugin change that would fail live fails here first.
  */
+
+/** Runtime counterpart of the message-producing event union. */
+const SURFACE_EVENT_TYPES = new Set(['system/message', 'developer/message', 'user/message', 'assistant/message', 'tool/result'])
+
 export class FakeSession {
   constructor(id = 'sess-1') {
     this.id = id
     this.events = []
     this.nodes = []
+    this.turn = 1
   }
 
   get surface() {
@@ -23,7 +36,9 @@ export class FakeSession {
   }
 
   deriveEventMessage(event) {
-    return event?.data?.message ?? null
+    if (event === null || event === undefined) return null
+    if (event.type === 'user/message') return event.data
+    return event.data?.message ?? null
   }
 
   append(type, data, opts) {
@@ -31,40 +46,71 @@ export class FakeSession {
     if (opts?.surfaceOp !== undefined) {
       const { op, startSeq, endSeq } = opts.surfaceOp
       if (op !== 'replace') throw new Error(`unsupported surface op ${op}`)
+      if (startSeq !== endSeq) throw new Error('surface replacement must cover exactly one current node')
+      if (startSeq >= seq) throw new Error('surface replacement must reference an earlier event')
       const original = this.events[startSeq]
       if (original?.type !== type) throw new Error('replacement must target a current node of the same type')
-      if (startSeq !== endSeq) throw new Error('tool/result replacement must rewrite exactly one current node')
-      const strip = value => ({ ...value.data, message: { ...value.data.message, content: null } })
-      if (JSON.stringify(strip(original)) !== JSON.stringify({ ...data, message: { ...data.message, content: null } })) {
-        throw new Error('tool/result surface replacement may change only content')
+      const strip = candidate => (type === 'user/message'
+        ? { ...candidate.data, content: null }
+        : { ...candidate.data, message: { ...candidate.data.message, content: null } })
+      if (JSON.stringify(strip(original)) !== JSON.stringify(strip({ data }))) {
+        throw new Error(`${type} surface replacement may change only content`)
       }
-      if (!Array.isArray(opts.sourceEventSeqs) || opts.sourceEventSeqs[0] !== startSeq) {
-        throw new Error('replacement must cite the shadowed seq')
+      if (!Array.isArray(opts.sourceEventSeqs)
+        || opts.sourceEventSeqs.length !== 1
+        || opts.sourceEventSeqs[0] !== startSeq) {
+        throw new Error('replacement must cite exactly the shadowed seq')
       }
       const index = this.nodes.indexOf(startSeq)
       if (index < 0) throw new Error('replacement target is not on the surface')
       this.nodes.splice(index, 1, seq)
-    } else {
+    } else if (SURFACE_EVENT_TYPES.has(type)) {
+      // Log-only events (tool/call, step/start, …) are recorded but never join
+      // the surface, exactly as the real session does.
       this.nodes.push(seq)
     }
-    const event = { seq, type, data, ...opts }
+    const event = { seq, time: 1_700_000_000_000 + seq, type, data, ...opts }
     this.events.push(event)
     return event
   }
 
-  pushUser(text) {
+  /**
+   * Append a user message in the shape the real log uses.
+   * @param {string} text message text.
+   * @param {{ source?: object, rich?: object[] }} [extra] attachments and provenance.
+   * @returns {object} the appended event.
+   */
+  pushUser(text, extra = {}) {
+    const seq = this.events.length
     return this.append('user/message', {
-      turn: 1,
-      step: 0,
-      message: { id: `u${this.events.length}`, role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } },
+      content: [{ type: 'text', text }, ...(extra.rich ?? [])],
+      source: extra.source ?? { kind: 'user' },
+      role: 'user',
+      id: `u${seq}`,
+    })
+  }
+
+  /**
+   * Append an assistant message, which is what proves a user message was
+   * actually delivered and answered.
+   * @param {string} text assistant text.
+   * @returns {object} the appended event.
+   */
+  pushAssistant(text) {
+    const seq = this.events.length
+    return this.append('assistant/message', {
+      turn: this.turn,
+      step: 1,
+      message: { role: 'assistant', content: [{ type: 'text', text }] },
+      usage: {},
     })
   }
 
   pushTool(name, callId, text, extra = {}) {
-    this.append('tool/call', { turn: 1, step: 1, callId, name, arguments: '{}' })
+    this.append('tool/call', { turn: this.turn, step: 1, callId, name, arguments: '{}' })
     const content = [{ type: 'text', text }, ...(extra.rich ?? [])]
     return this.append('tool/result', {
-      turn: 1,
+      turn: this.turn,
       step: 1,
       message: {
         id: `t${this.events.length}`,
@@ -81,5 +127,9 @@ export class FakeSession {
 
   resultSeqs() {
     return this.nodes.filter(seq => this.events[seq]?.type === 'tool/result')
+  }
+
+  userSeqs() {
+    return this.nodes.filter(seq => this.events[seq]?.type === 'user/message')
   }
 }

@@ -36,7 +36,14 @@ export function apply(ctx, rawConfig = {}) {
   const config = resolveConfig(rawConfig)
   const store = new OriginalStore(config.storeDir === '' ? defaultStoreRoot() : config.storeDir).ensure()
   const counters = { landed: 0, charsSaved: 0, passes: 0, failures: 0 }
-  const telemetry = { stats: () => ({ ...counters }) }
+  const telemetry = {
+    stats: () => ({ ...counters }),
+    /** A tombstone is a landed rewrite too: it removes text from the window. */
+    recordTombstone: saved => {
+      counters.landed++
+      counters.charsSaved += Math.max(0, saved)
+    },
+  }
 
   registerTools(ctx, { config, store, telemetry })
 

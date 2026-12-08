@@ -14,7 +14,7 @@
 
 import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync, existsSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 
 /**
  * Default originals directory under the harness home.
@@ -71,11 +71,7 @@ export class OriginalStore {
   save(record) {
     const target = this.pathFor(record.sessionId, record.id)
     if (existsSync(target)) return { path: target, written: false }
-    const dir = join(this.root, safeSegment(record.sessionId))
-    mkdirSync(dir, { recursive: true })
-    const temp = join(dir, `.${safeSegment(record.id)}.${process.pid}.tmp`)
-    writeFileSync(temp, JSON.stringify(record), 'utf8')
-    renameSync(temp, target)
+    writeAtomic(target, record)
     return { path: target, written: true }
   }
 
@@ -105,6 +101,40 @@ export class OriginalStore {
       if (record !== null) return { record, path: candidate, crossSession: entry.name }
     }
     return null
+  }
+
+  /**
+   * Read one original from the owning session only, without the cross-session
+   * fallback, so callers can distinguish "stored here" from "inherited".
+   * @param {string} sessionId owning session.
+   * @param {string} id card id.
+   * @returns {object | null} the record.
+   */
+  readLocal(sessionId, id) {
+    return readRecord(this.pathFor(sessionId, id))
+  }
+
+  /**
+   * Merge metadata into an existing record without touching its text.
+   *
+   * Used to record supersession links: the original text is immutable, but the
+   * lane's version edge (`supersededBy`, `scope`, …) is added later, when the
+   * user contradicts themselves.
+   *
+   * @param {string} sessionId owning session.
+   * @param {string} id card id.
+   * @param {Record<string, unknown>} patch fields merged into `record.supersede`.
+   * @returns {{ record: object | null, updated: boolean }} outcome.
+   */
+  mark(sessionId, id, patch) {
+    const existing = this.readLocal(sessionId, id)
+    if (existing === null) return { record: null, updated: false }
+    const merged = {
+      ...existing,
+      supersede: { ...(existing.supersede ?? {}), ...patch },
+    }
+    writeAtomic(this.pathFor(sessionId, id), merged)
+    return { record: merged, updated: true }
   }
 
   /**
@@ -170,6 +200,21 @@ export class OriginalStore {
     }
     return removed
   }
+}
+
+/**
+ * Write one JSON file atomically: a crash mid-write leaves either the previous
+ * file or the new one, never a truncated record that recall would return.
+ * @param {string} target absolute file path.
+ * @param {object} value record to persist.
+ * @returns {void}
+ */
+function writeAtomic(target, value) {
+  const dir = dirname(target)
+  mkdirSync(dir, { recursive: true })
+  const temp = join(dir, `.${basename(target)}.${process.pid}.tmp`)
+  writeFileSync(temp, JSON.stringify(value), 'utf8')
+  renameSync(temp, target)
 }
 
 function readRecord(file) {

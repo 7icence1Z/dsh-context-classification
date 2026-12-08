@@ -33,12 +33,20 @@ Nearly half the window is raw command output, while linear compaction burns deta
 
 | lane | holds | policy |
 |---|---|---|
-| L1 user intent | what you typed | never rewritten |
-| L2 decisions | compaction summaries, checkpoints | not touched by this plugin |
+| L1 user intent | what you typed | never rewritten automatically; only an explicit `context_supersede` call leaves a tombstone |
+| L2 decisions | compaction summaries, checkpoints | not touched by this plugin (harness-owned) |
 | L3 tool output | `tool/result` text | above threshold → index card |
 | L3b call arguments | tool-call arguments | untouched |
 | assistant prose | replies | untouched |
 | reasoning | reasoning blocks | untouched |
+
+A tombstone keeps the position and the order; only the text changes:
+
+```
+[cc-card u12 · superseded] user message superseded by u31
+now in force: "改为不要动 src/，只改测试"
+original 412 chars stored verbatim: context_recall {"id": "u12"}
+```
 
 ## Install
 
@@ -86,14 +94,17 @@ Unknown config keys **fail at activation** instead of being silently ignored.
 ## Tools
 
 - `context_recall` — bring the original back. `{"id": "r4213"}` returns the text (or its head and tail when above the budget, with a paging hint); `{"id": "r4213", "mode": "grep", "pattern": "Error|FAIL"}` returns only matching lines; `mode: "slice"` with `offset`/`limit` pages through it.
-- `context_lanes` — report how the current window is really composed: nodes, characters, estimated tokens, and share per lane, plus how many originals are stored. Use it to tell whether tool output or history is eating the window.
+- `context_lanes` — report how the current window is really composed: nodes, characters, estimated tokens, and share per lane, plus stored originals, tombstones, and a list of **L1 messages whose wording suggests a change of mind** (listed, never acted on).
+- `context_supersede` — record that a later message overrides an earlier one. `{"id": "u12", "by": "u31"}` replaces u12 with a one-line tombstone; `{"id": "u12", "by": "u31", "scope": "changing src/"}` records **narrowing** instead, because the rest of the statement still applies.
 
 ## Safety
 
-- Rewrites obey the hard `dsh-session` contract: **only `message.content` may change**, exactly one current node must be covered, and every other field (message id, `toolCallId`, `isError`, tool-private `meta`, the error object) must stay deep-equal. The test suite replicates that contract, so a violation fails in CI, not in a live turn.
-- Only `tool/result` is rewritten. User, system, assistant, and summary events are never touched, and tool call/result pairing is preserved.
+- Rewrites obey the hard `dsh-session` contract: for `tool/result`, **only `message.content` may change**, exactly one current node must be covered, and every other field (message id, `toolCallId`, `isError`, tool-private `meta`, the error object) must stay deep-equal. The test suite replicates that contract, so a violation fails in CI, not in a live turn.
+- Only `tool/result` is rewritten automatically. User, system, assistant, and summary events are never touched, and tool call/result pairing is preserved; an L1 tombstone happens only when the model explicitly calls `context_supersede`, and still changes nothing but `content`.
+- A tombstone never hides an instruction that has not been answered yet: the target must be followed by an assistant message or a tool result, otherwise the call is refused with the reason.
+- `user/message` events whose `source.kind` is not `user` (runtime context, time context, skill catalog, compaction checkpoints, …) are refused: the harness owns those.
 - The log stays append-only: the original event remains, and the card's `sourceEventSeqs` points back at its seq.
-- Originals land in `$DSH_HOME/storages/context-classification/originals/<sessionId>/r<seq>.json`, written atomically (temp file + rename); an existing id is never overwritten.
+- Originals land in `$DSH_HOME/storages/context-classification/originals/<sessionId>/r<seq>.json` (tool output) or `u<seq>.json` (L1 tombstone), written atomically (temp file + rename); an existing id is never overwritten, and a tombstone never overwrites the original text.
 - A failed rewrite never costs the turn: it is caught, logged as `warn`, and the waterfall continues.
 
 ## Costs and tradeoffs
@@ -101,6 +112,7 @@ Unknown config keys **fail at activation** instead of being silently ignored.
 - **Prefix cache**: rewriting the oldest card node invalidates the KV prefix after it. Rewrites are therefore batched per step (`maxCardsPerPass`) and limited to old, oversized nodes.
 - The card itself costs about `headChars + tailChars + 420` characters; at the default 4096 threshold that is a 6–10:1 reduction.
 - `keepRecentResults: 2` means the result of the step the model just ran is never taken away.
+- **A tombstone can cost more than it saves**: a two-character statement replaced by a 150-character tombstone is a net loss (`saved` is negative, `grew: true`, and the tool says so). That cost buys correctness — the model stops following an instruction that no longer holds — not budget. In sessions where short instructions flip often, record the link without the tombstone instead.
 - Originals are not pruned automatically. Delete the directory (or prune by mtime) to reclaim space.
 
 ## Development
@@ -109,7 +121,7 @@ Unknown config keys **fail at activation** instead of being silently ignored.
 node --test test/*.test.mjs
 ```
 
-23 tests cover config validation, code-point-safe slicing, card format, atomic storage and cross-session lookup, the rewrite contract (idempotence, rich blocks/errors/meta preserved, caps, allowlist), all three recall modes and their budgets, and plugin registration plus waterfall behavior.
+33 tests cover config validation, code-point-safe slicing, card format, atomic storage and cross-session lookup, the rewrite contract (idempotence, rich blocks/errors/meta preserved, caps, allowlist), all three recall modes and their budgets, plugin registration plus waterfall behavior, and L1 tombstones (position preserved, original recallable, `superseded` vs `narrowed` decided by scope, unanswered instructions refused, idempotent calls, link upgrade by a later message, rich blocks preserved).
 
 Design notes: [docs/DETAIL.md](docs/DETAIL.md) — section 12 discusses **intra-lane change** (the same lane contradicts itself over time: "you can" today, "never do that" three turns later), why "latest wins" is model behavior rather than a window structure, and the tombstone (`superseded` / `narrowed`) plus scope rules that follow from it.
 
