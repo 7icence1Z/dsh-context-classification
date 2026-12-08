@@ -260,15 +260,20 @@ export function registerTools(ctx, { config, store, telemetry }) {
         required: ['ok'],
         additionalProperties: false,
       },
-      render: value => [
-        value.ok === false
-          ? `[context_supersede refused] ${value.note ?? 'no reason given'}`
-          : `[context_supersede ${value.id} · ${value.kind}] overridden by ${value.by}`
-            + (value.alreadyDone === true
-              ? ' — already recorded, nothing changed'
-              : ` · ${(value.saved ?? 0).toLocaleString('en-US')} chars`),
-        ...(value.ok === false ? [] : [`original kept verbatim: context_recall {"id": "${value.id}"}`]),
-      ].join('\n'),
+      // Render output is a list of content blocks, never a bare string: the
+      // harness reads `content.some(...)` on it and throws otherwise.
+      render: (_args, value) => [{
+        type: 'text',
+        text: [
+          value.ok === false
+            ? `[context_supersede refused] ${value.note ?? 'no reason given'}`
+            : `[context_supersede ${value.id} · ${value.kind}] overridden by ${value.by}`
+              + (value.alreadyDone === true
+                ? ' — already recorded, nothing changed'
+                : ` · ${(value.saved ?? 0).toLocaleString('en-US')} chars`),
+          ...(value.ok === false ? [] : [`original kept verbatim: context_recall {"id": "${value.id}"}`]),
+        ].join('\n'),
+      }],
     },
     isConcurrencySafe: () => true,
     async execute(args, exec) {

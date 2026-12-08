@@ -130,17 +130,17 @@ test('plugin: context_supersede runs through the registry and shows up in contex
   const result = await tool('context_supersede').execute({ id: `u${target}`, by: `u${by}` }, { agent: { session } })
   assert.equal(result.ok, true)
   assert.equal(result.kind, 'superseded')
-  assert.match(
-    tool('context_supersede').output.render(result),
-    new RegExp(`\\[context_supersede u${target} · superseded\\]`),
-  )
+  // Render output must be content blocks: the harness calls content.some() on it.
+  const rendered = tool('context_supersede').output.render({}, result)
+  assert.equal(Array.isArray(rendered), true)
+  assert.equal(rendered[0].type, 'text')
+  assert.match(rendered[0].text, new RegExp(`\\[context_supersede u${target} · superseded\\]`))
 
   const report = await tool('context_lanes').execute({}, { agent: { session } })
   assert.equal(report.tombstoneNodes, 1)
   assert.equal(report.landed, 1)
   assert.equal(report.stored.count, 1)
-  const rendered = tool('context_lanes').output.render({}, report)[0].text
-  assert.match(rendered, /supersession tombstones: 1/)
+  assert.match(tool('context_lanes').output.render({}, report)[0].text, /supersession tombstones: 1/)
 
   // The scan never points at the newest message; once another turn starts, the
   // reversal becomes a candidate.
@@ -160,10 +160,15 @@ test('plugin: every tool output survives a JSON round-trip (lossless)', async (t
     if (value !== null && typeof value === 'object') return Object.values(value).some(carriesUndefined)
     return false
   }
-  const check = async (label, promise) => {
+  const check = async (label, entry, promise) => {
     const value = await promise
     const carried = JSON.stringify(JSON.parse(JSON.stringify(value)))
-    if (carriesUndefined(value) || carried !== JSON.stringify(value)) lost.push(label)
+    if (carriesUndefined(value) || carried !== JSON.stringify(value)) lost.push(`${label} (json)`)
+    // Render must be content blocks: the harness runs content.some() on it.
+    const blocks = entry.output.render({}, value)
+    const shaped = Array.isArray(blocks) && blocks.length > 0
+      && blocks.every(block => block?.type === 'text' && typeof block.text === 'string')
+    if (!shaped) lost.push(`${label} (render)`)
     return value
   }
 
@@ -185,20 +190,20 @@ test('plugin: every tool output survives a JSON round-trip (lossless)', async (t
   const id = /\[cc-card ([a-z]?\d+)/.exec(cardText)[1]
   assert.equal(cardSeq > 0, true, 'the tool result was replaced by a card')
 
-  await check('recall full', tool('context_recall').execute({ id }, exec(session)))
-  await check('recall grep hit', tool('context_recall').execute({ id, mode: 'grep', pattern: 'FAIL' }, exec(session)))
-  await check('recall grep miss', tool('context_recall').execute({ id, mode: 'grep', pattern: 'not-there-at-all' }, exec(session)))
-  await check('recall slice', tool('context_recall').execute({ id, mode: 'slice', offset: 10, limit: 20 }, exec(session)))
-  await check('recall unknown id', tool('context_recall').execute({ id: 'r999999' }, exec(session)))
-  await check('recall missing id', tool('context_recall').execute({}, exec(session)))
+  await check('recall full', tool('context_recall'), tool('context_recall').execute({ id }, exec(session)))
+  await check('recall grep hit', tool('context_recall'), tool('context_recall').execute({ id, mode: 'grep', pattern: 'FAIL' }, exec(session)))
+  await check('recall grep miss', tool('context_recall'), tool('context_recall').execute({ id, mode: 'grep', pattern: 'not-there-at-all' }, exec(session)))
+  await check('recall slice', tool('context_recall'), tool('context_recall').execute({ id, mode: 'slice', offset: 10, limit: 20 }, exec(session)))
+  await check('recall unknown id', tool('context_recall'), tool('context_recall').execute({ id: 'r999999' }, exec(session)))
+  await check('recall missing id', tool('context_recall'), tool('context_recall').execute({}, exec(session)))
 
   const target = session.pushUser('You may rewrite src/.').seq
   session.pushAssistant('ok')
   const by = session.pushUser('改为不要动 src/。').seq
-  await check('supersede refused', tool('context_supersede').execute({ id: `u${target}`, by: `u${target}` }, exec(session)))
-  await check('supersede ok', tool('context_supersede').execute({ id: `u${target}`, by: `u${by}` }, exec(session)))
-  await check('supersede again', tool('context_supersede').execute({ id: `u${target}`, by: `u${by}` }, exec(session)))
-  await check('lanes', tool('context_lanes').execute({}, exec(session)))
+  await check('supersede refused', tool('context_supersede'), tool('context_supersede').execute({ id: `u${target}`, by: `u${target}` }, exec(session)))
+  await check('supersede ok', tool('context_supersede'), tool('context_supersede').execute({ id: `u${target}`, by: `u${by}` }, exec(session)))
+  await check('supersede again', tool('context_supersede'), tool('context_supersede').execute({ id: `u${target}`, by: `u${by}` }, exec(session)))
+  await check('lanes', tool('context_lanes'), tool('context_lanes').execute({}, exec(session)))
 
   assert.deepEqual(lost, [])
 })
