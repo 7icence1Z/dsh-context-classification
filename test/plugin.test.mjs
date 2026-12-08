@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 
 import { apply, inject, name } from '../index.js'
+import { lossless } from '../src/tools.js'
 import { resolveConfig } from '../src/config.js'
 import { isCardText } from '../src/cards.js'
 import { textOf } from '../src/text.js'
@@ -147,4 +148,57 @@ test('plugin: context_supersede runs through the registry and shows up in contex
   session.pushUser('顺便跑一下测试')
   const later = await tool('context_lanes').execute({}, { agent: { session } })
   assert.deepEqual(later.staleCandidates.map(candidate => candidate.id), [`u${by}`])
+})
+
+test('plugin: every tool output survives a JSON round-trip (lossless)', async (t) => {
+  const lost = []
+  // The harness rejects a result that JSON cannot carry unchanged: an
+  // `undefined` member is dropped (or becomes `null` inside an array).
+  const carriesUndefined = value => {
+    if (value === undefined) return true
+    if (Array.isArray(value)) return value.some(carriesUndefined)
+    if (value !== null && typeof value === 'object') return Object.values(value).some(carriesUndefined)
+    return false
+  }
+  const check = async (label, promise) => {
+    const value = await promise
+    const carried = JSON.stringify(JSON.parse(JSON.stringify(value)))
+    if (carriesUndefined(value) || carried !== JSON.stringify(value)) lost.push(label)
+    return value
+  }
+
+  assert.deepEqual(lossless({ a: 1, b: undefined, c: [undefined, { d: undefined, e: 2 }] }), { a: 1, c: [{ e: 2 }] })
+
+  const { root } = withStore(t, { thresholdChars: 1024, headChars: 100, tailChars: 50, keepRecentResults: 0 })
+  const ctx = fakeContext()
+  apply(ctx, { storeDir: root, thresholdChars: 1024, headChars: 100, tailChars: 50, keepRecentResults: 0 })
+  const tool = name => ctx.tools$.find(entry => entry.name === name)
+  const exec = session => ({ agent: { session } })
+
+  const session = new FakeSession()
+  session.pushTool('pwsh', 'call-1', 'FAIL src/math.js\n'.repeat(400), {})
+  const preStep = ctx.listeners$.get('agent/pre-step')
+  await preStep({ agent: { session }, signal: undefined }, () => undefined)
+
+  const cardSeq = session.surface.nodes[0]
+  const cardText = textOf(session.deriveEventMessage(session.eventAt(cardSeq)).content)
+  const id = /\[cc-card ([a-z]?\d+)/.exec(cardText)[1]
+  assert.equal(cardSeq > 0, true, 'the tool result was replaced by a card')
+
+  await check('recall full', tool('context_recall').execute({ id }, exec(session)))
+  await check('recall grep hit', tool('context_recall').execute({ id, mode: 'grep', pattern: 'FAIL' }, exec(session)))
+  await check('recall grep miss', tool('context_recall').execute({ id, mode: 'grep', pattern: 'not-there-at-all' }, exec(session)))
+  await check('recall slice', tool('context_recall').execute({ id, mode: 'slice', offset: 10, limit: 20 }, exec(session)))
+  await check('recall unknown id', tool('context_recall').execute({ id: 'r999999' }, exec(session)))
+  await check('recall missing id', tool('context_recall').execute({}, exec(session)))
+
+  const target = session.pushUser('You may rewrite src/.').seq
+  session.pushAssistant('ok')
+  const by = session.pushUser('改为不要动 src/。').seq
+  await check('supersede refused', tool('context_supersede').execute({ id: `u${target}`, by: `u${target}` }, exec(session)))
+  await check('supersede ok', tool('context_supersede').execute({ id: `u${target}`, by: `u${by}` }, exec(session)))
+  await check('supersede again', tool('context_supersede').execute({ id: `u${target}`, by: `u${by}` }, exec(session)))
+  await check('lanes', tool('context_lanes').execute({}, exec(session)))
+
+  assert.deepEqual(lost, [])
 })

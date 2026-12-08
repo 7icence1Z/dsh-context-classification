@@ -53,6 +53,29 @@ export function renderRecall(value) {
  * @param {{ stats: () => { landed: number, charsSaved: number, passes: number } }} deps.telemetry process-wide counters.
  * @returns {void}
  */
+/**
+ * Drop `undefined` members before a value crosses the tool boundary.
+ *
+ * The harness validates tool output as *lossless* JSON: an `undefined` property
+ * disappears on `JSON.stringify`, so a result like `{ note: undefined }` is
+ * rejected at runtime even though it looks harmless here.
+ *
+ * @param {unknown} value result about to be returned from `execute`.
+ * @returns {unknown} the same shape without undefined members.
+ */
+export function lossless(value) {
+  // `undefined` in an array would serialize as `null`, which is just as lossy.
+  if (Array.isArray(value)) return value.filter(item => item !== undefined).map(lossless)
+  if (value !== null && typeof value === 'object') {
+    const out = {}
+    for (const [key, item] of Object.entries(value)) {
+      if (item !== undefined) out[key] = lossless(item)
+    }
+    return out
+  }
+  return value
+}
+
 export function registerTools(ctx, { config, store, telemetry }) {
   const limits = { budgetChars: config.recallBudgetChars }
 
@@ -105,7 +128,7 @@ export function registerTools(ctx, { config, store, telemetry }) {
     async execute(args, exec) {
       const sessionId = String(exec.agent?.session?.id ?? '')
       if (sessionId === '') throw new Error('context_recall needs a calling agent session; it cannot run outside one')
-      return recallOriginal(store, sessionId, args, limits)
+      return lossless(recallOriginal(store, sessionId, args, limits))
     },
   })
 
@@ -172,7 +195,7 @@ export function registerTools(ctx, { config, store, telemetry }) {
       if (session === undefined) throw new Error('context_lanes needs a calling agent session; it cannot run outside one')
       const measurement = measureSession(session)
       const counts = telemetry.stats()
-      return {
+      return lossless({
         ...measurement,
         stored: store.inventory(String(session.id)),
         storeRoot: store.root,
@@ -181,7 +204,7 @@ export function registerTools(ctx, { config, store, telemetry }) {
         charsSaved: counts.charsSaved,
         passes: counts.passes,
         staleCandidates: staleCandidates(session, store),
-      }
+      })
     },
   })
 
@@ -255,7 +278,7 @@ export function registerTools(ctx, { config, store, telemetry }) {
       }
       const result = supersede(session, config, store, args ?? {})
       if (result.ok === true && result.alreadyDone !== true) telemetry.recordTombstone?.(result.saved ?? 0)
-      return result
+      return lossless(result)
     },
   })
 }
