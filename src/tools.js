@@ -15,12 +15,14 @@ import { POLICY_SCHEMA, applyPolicy, policyPath as policyPathOf, readPolicy, wri
 import { renderReportHtml } from './report.js'
 import { sessionScope, storeKeyFor } from './scope.js'
 
-import { writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-/** Write the HTML report next to the originals and return its path. */
+/** Write the HTML report beside this session's originals and return its path. */
 function writeReport(model) {
-  const target = join(model.storeRoot, 'report.html')
+  const dir = join(model.storeRoot, String(model.storeKey).replace(/[^A-Za-z0-9._-]/g, '_'))
+  mkdirSync(dir, { recursive: true })
+  const target = join(dir, 'report.html')
   writeFileSync(target, renderReportHtml(model), 'utf8')
   return target
 }
