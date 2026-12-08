@@ -9,7 +9,7 @@
 // and the component renders nothing at all when the session does not have the
 // pieces it needs. A broken panel must not sit in the composer of every session.
 window.__ModuleLoader__.load({
-  id: 'context-classification',
+  id: 'dsh-context-classification',
   factory: function (require) {
     var React = require('react')
     var h = React.createElement

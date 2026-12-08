@@ -62,7 +62,7 @@ function applyClient() {
 
 test('client: the module registers a factory under the package name', () => {
   const { module, exports } = loadClient()
-  assert.equal(module.id, 'context-classification')
+  assert.equal(module.id, 'dsh-context-classification', 'the loader keys factories by package name')
   assert.equal(typeof exports.apply, 'function')
   assert.deepEqual(exports.inject, ['slots'])
 })
