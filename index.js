@@ -21,6 +21,7 @@ import { applyPolicy, readPolicy } from './src/policy.js'
 import { sessionScope, storeKeyFor } from './src/scope.js'
 import { OriginalStore, defaultStoreRoot } from './src/store.js'
 import { applyPass } from './src/surface.js'
+import { registerCommands } from './src/commands.js'
 import { registerTools } from './src/tools.js'
 
 /** Plugin row name used by the bundle patch. */
@@ -50,6 +51,11 @@ export function apply(ctx, rawConfig = {}) {
 
   registerTools(ctx, { config, store, telemetry })
 
+  // `/context` and the composer pill read the same snapshot. The command service
+  // is injected softly: a host without it keeps the tools and the pre-step hook.
+  ctx.inject?.(['commands'], (scoped) => {
+    registerCommands(scoped, { config, store })
+  })
   ctx.on('agent/pre-step', async ({ agent, signal }, next) => {
     if (config.enabled && signal?.aborted !== true) {
       try {

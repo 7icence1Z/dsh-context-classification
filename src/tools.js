@@ -194,6 +194,17 @@ export function registerTools(ctx, { config, store, telemetry }) {
         type: 'object',
         properties: {
           nodes: { type: 'integer' },
+          summaryKinds: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                kind: { type: 'string' },
+                nodes: { type: 'integer' },
+                chars: { type: 'integer' },
+              },
+            },
+          },
           reportPath: { type: 'string' },
           cardLedger: {
             type: 'array',

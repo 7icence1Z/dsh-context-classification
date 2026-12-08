@@ -123,6 +123,12 @@ export function measureSession(session) {
   let nodes = 0
   let cardNodes = 0
   let tombstoneNodes = 0
+  // "summary" is a catch-all for user-role messages the harness wrote itself. A
+  // compaction checkpoint is one of those, but so are goal rounds, schedule
+  // deliveries and approval echoes — and a surface holds at most one checkpoint,
+  // so a large summary lane is usually notices, not compaction. Keep the kinds
+  // apart before blaming compaction for it.
+  const sourceKinds = new Map()
 
   const seqs = Array.isArray(session?.surface?.nodes) ? session.surface.nodes : []
   for (const seq of seqs) {
@@ -154,6 +160,13 @@ export function measureSession(session) {
       if (chars > primaryChars) { primaryChars = chars; primary = lane }
     }
     if (primary === 'cards') cardNodes++
+    if (primary === 'summary') {
+      const kind = sourceKind ?? 'unknown'
+      const entry = sourceKinds.get(kind) ?? { nodes: 0, chars: 0 }
+      entry.nodes++
+      entry.chars += messageChars
+      sourceKinds.set(kind, entry)
+    }
     if (/^\[cc-card [^\]]*· (?:superseded|narrowed)\]/.test(textOf(blocks))) tombstoneNodes++
     totalChars += messageChars
     totalTokens += estimateTokens(textOf(blocks))
@@ -167,7 +180,10 @@ export function measureSession(session) {
     chars: totals.get(lane.key)?.chars ?? 0,
     tokens: totals.get(lane.key)?.tokens ?? 0,
   }))
-  return { lanes, totalChars, totalTokens, nodes, cardNodes, tombstoneNodes }
+  const summaryKinds = [...sourceKinds.entries()]
+    .map(([kind, entry]) => ({ kind, nodes: entry.nodes, chars: entry.chars }))
+    .sort((a, b) => b.chars - a.chars)
+  return { lanes, totalChars, totalTokens, nodes, cardNodes, tombstoneNodes, summaryKinds }
 }
 
 /**
@@ -191,6 +207,15 @@ export function formatReport(measurement, extra) {
       `${row.label.padEnd(width)}  ${String(row.nodes).padStart(6)}  `
       + `${row.chars.toLocaleString('en-US').padStart(10)}  ${String(row.tokens).padStart(9)}  ${share.toFixed(1)}%`
     )
+  }
+  const kinds = Array.isArray(measurement.summaryKinds) ? measurement.summaryKinds : []
+  if (kinds.length > 0) {
+    // Which harness-written messages make up the catch-all lane. A compaction
+    // checkpoint can only be present once, so a long list of other kinds means
+    // the lane is notices, and eliding those is a different decision from
+    // shrinking a checkpoint.
+    const parts = kinds.map(entry => `${entry.kind} ${entry.nodes}n/${entry.chars.toLocaleString('en-US')}c`)
+    lines.push(`  summary lane by source kind: ${parts.join(' · ')}`)
   }
   lines.push('')
   lines.push(`index cards on the surface: ${measurement.cardNodes} (of which supersession tombstones: ${measurement.tombstoneNodes})`)
