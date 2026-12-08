@@ -1,0 +1,170 @@
+/**
+ * Retrieval over the elided originals: full text, bounded slices, or grep.
+ *
+ * Every mode is budgeted. A recall that returns 500k characters would rebuild
+ * the exact pressure the card removed, so the budget is enforced here rather
+ * than trusted to the caller.
+ *
+ * @module dsh-context-classification/recall
+ */
+
+import { parseCardId } from './cards.js'
+import { codePointLength, sliceCodePoints } from './text.js'
+
+/** Maximum matching lines one grep may return. */
+export const MAX_GREP_MATCHES = 200
+
+/**
+ * @typedef {object} RecallRequest
+ * @property {string} id card id, e.g. `r4213`.
+ * @property {'full'|'grep'|'slice'} [mode] default `full`.
+ * @property {string} [pattern] grep pattern (JavaScript regular expression, case-insensitive).
+ * @property {number} [offset] code-point offset for `slice`, and page start for a budgeted `full`.
+ * @property {number} [limit] code-point length for `slice`, and page size for a budgeted `full`.
+ * @property {number} [maxMatches] grep cap.
+ */
+
+/**
+ * @typedef {object} RecallResult
+ * @property {string} id
+ * @property {boolean} found
+ * @property {string} [tool]
+ * @property {number} [chars]
+ * @property {number} [lines]
+ * @property {string} [text]
+ * @property {{ line: number, text: string }[]} [matches]
+ * @property {boolean} [truncated]
+ * @property {string} [note]
+ * @property {string} [source] `local` or the foreign session id the record came from.
+ */
+
+function clampInt(value, fallback, min, max) {
+  const number = typeof value === 'number' ? value : Number(value)
+  if (!Number.isFinite(number)) return fallback
+  return Math.min(max, Math.max(min, Math.round(number)))
+}
+
+/**
+ * Resolve one recall request against the store.
+ * @param {import('./store.js').OriginalStore} store originals store.
+ * @param {string} sessionId current session id.
+ * @param {RecallRequest} request caller request.
+ * @param {{ budgetChars: number }} limits resolved plugin limits.
+ * @returns {RecallResult} the recall outcome.
+ */
+export function recallOriginal(store, sessionId, request, limits) {
+  const id = typeof request.id === 'string' ? request.id.trim() : ''
+  if (id === '') return { id, found: false, note: 'missing `id`; use the id printed on the card, e.g. "r4213"' }
+  if (parseCardId(id) === undefined) {
+    return { id, found: false, note: `"${id}" is not a card id; copy it from a card line "[cc-card r4213]"` }
+  }
+  const hit = store.load(sessionId, id)
+  if (hit === null) {
+    return {
+      id,
+      found: false,
+      note: 'no stored original for this id in this or any other session; it was never elided, or its store was pruned',
+    }
+  }
+  const record = hit.record
+  const fullText = typeof record.text === 'string' ? record.text : ''
+  const chars = codePointLength(fullText)
+  const budget = limits.budgetChars
+  const mode = request.mode === 'grep' || request.mode === 'slice' ? request.mode : 'full'
+  const source = hit.crossSession === null ? 'local' : hit.crossSession
+
+  if (mode === 'grep') {
+    const pattern = typeof request.pattern === 'string' ? request.pattern : ''
+    if (pattern === '') {
+      return { id, found: true, tool: record.tool, chars, lines: record.lines, note: 'mode "grep" needs a `pattern`' }
+    }
+    let matcher
+    let literal = false
+    try {
+      matcher = new RegExp(pattern, 'i')
+    } catch {
+      matcher = null
+      literal = true
+    }
+    const needle = pattern.toLowerCase()
+    const matches = []
+    const wanted = clampInt(request.maxMatches, 40, 1, MAX_GREP_MATCHES)
+    let used = 0
+    let truncated = false
+    const lines = fullText.split('\n')
+    for (let index = 0; index < lines.length; index++) {
+      const line = lines[index]
+      const hitLine = matcher === null ? line.toLowerCase().includes(needle) : matcher.test(line)
+      if (!hitLine) continue
+      if (matches.length >= wanted) { truncated = true; break }
+      const clipped = line.length > 300 ? `${line.slice(0, 300)}…` : line
+      if (used + clipped.length > budget) { truncated = true; break }
+      used += clipped.length
+      matches.push({ line: index + 1, text: clipped })
+    }
+    return {
+      id,
+      found: true,
+      tool: record.tool,
+      chars,
+      lines: record.lines,
+      matches,
+      truncated,
+      source,
+      note: literal ? 'pattern was not a valid regular expression; matched as literal text' : undefined,
+    }
+  }
+
+  if (mode === 'slice') {
+    const offset = clampInt(request.offset, 0, 0, Math.max(0, chars))
+    const limit = clampInt(request.limit, Math.min(8000, budget), 1, budget)
+    const text = sliceCodePoints(fullText, offset, offset + limit)
+    return {
+      id,
+      found: true,
+      tool: record.tool,
+      chars,
+      lines: record.lines,
+      text,
+      truncated: offset + limit < chars,
+      source,
+      note: offset + limit < chars ? `slice ${offset}..${offset + limit} of ${chars} code points` : undefined,
+    }
+  }
+
+  // full: the whole text when it fits, otherwise head/tail of the budget.
+  if (chars <= budget) {
+    return { id, found: true, tool: record.tool, chars, lines: record.lines, text: fullText, truncated: false, source }
+  }
+  if (request.offset !== undefined || request.limit !== undefined) {
+    const offset = clampInt(request.offset, 0, 0, Math.max(0, chars))
+    const limit = clampInt(request.limit, budget, 1, budget)
+    return {
+      id,
+      found: true,
+      tool: record.tool,
+      chars,
+      lines: record.lines,
+      text: sliceCodePoints(fullText, offset, offset + limit),
+      truncated: offset + limit < chars,
+      source,
+      note: `page ${offset}..${offset + limit} of ${chars} code points; page again or use mode "grep"`,
+    }
+  }
+  const head = Math.floor(budget * 0.6)
+  const tail = budget - head
+  const text = `${sliceCodePoints(fullText, 0, head)}\n\n[... ${chars - head - tail} code points elided: call context_recall with `
+    + `{"id": "${id}", "offset": ${head}} to continue, or mode "grep" to search ...]\n\n`
+    + sliceCodePoints(fullText, chars - tail)
+  return {
+    id,
+    found: true,
+    tool: record.tool,
+    chars,
+    lines: record.lines,
+    text,
+    truncated: true,
+    source,
+    note: `original is ${chars} code points, above the ${budget}-character recall budget; returned head and tail`,
+  }
+}

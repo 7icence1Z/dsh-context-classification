@@ -1,0 +1,27 @@
+# dsh-context-classification — typed context lanes for DeepSeek Harness.
+#
+# What it does: every tool result above `thresholdChars` is replaced on the
+# session surface by a compact index card (head, tail, size, recall id). The
+# verbatim original is written to disk before the replacement lands, and the
+# model can pull it back with the context_recall tool.
+#
+# Installing this row changes nothing until a tool result crosses the
+# threshold; keep the defaults for a first run, then tune in your profile's
+# cordis.patch.yml (later layers win, and a row override replaces the whole
+# config object):
+#
+#   - id: context-classification
+#     config:
+#       thresholdChars: 4096      # card-ify text results larger than this
+#       headChars: 700            # characters kept at the start of the card
+#       tailChars: 300            # characters kept at the end of the card
+#       keepRecentResults: 2      # newest results left untouched
+#       maxCardsPerPass: 6        # bound rewrites per model step
+#       hardLimitChars: 60000     # always card-ify above this, even if recent
+#       protectedTools: []        # tool names whose output is never card-ified
+#       recallBudgetChars: 20000  # max characters one context_recall returns
+#       storeDir: ''              # default: $DSH_HOME/storages/context-classification
+- insert:
+    - id: context-classification
+      name: dsh-context-classification
+      config: {}

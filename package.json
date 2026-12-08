@@ -1,0 +1,50 @@
+{
+  "name": "dsh-context-classification",
+  "version": "0.1.0",
+  "description": "Typed context lanes for DeepSeek Harness: oversized tool output is replaced by a small index card whose original stays on disk and comes back on demand through context_recall, so long sessions keep their evidence instead of losing it to summaries.",
+  "type": "module",
+  "main": "index.js",
+  "icon": "icon.svg",
+  "exports": {
+    ".": "./index.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "src",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md",
+    "README.zh.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "dsh",
+    "context",
+    "compaction",
+    "recall",
+    "kv-cache"
+  ],
+  "author": "7icence1Z",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/7icence1Z/dsh-context-classification"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

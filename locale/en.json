@@ -1,0 +1,4 @@
+{
+  "title": "Typed Context Lanes",
+  "description": "Replaces oversized tool output with a small index card, keeps the verbatim original on disk, and brings it back on demand through context_recall so long sessions keep their evidence instead of losing it to a summary."
+}

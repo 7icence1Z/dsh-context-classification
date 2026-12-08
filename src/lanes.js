@@ -1,0 +1,196 @@
+/**
+ * Typed lanes: classify what the current surface actually holds.
+ *
+ * The lane taxonomy is the product vocabulary, not a rendering detail:
+ *
+ * | lane | holds | policy |
+ * |---|---|---|
+ * | L1 user intent | `user/message` from the person | never rewritten |
+ * | L2 decisions | compaction summaries and checkpoints | never rewritten by this plugin |
+ * | L3 tool output | `tool/result` text | replaced by an index card |
+ * | L3b call arguments | `tool-call` blocks inside assistant messages | untouched |
+ * | assistant | assistant prose | untouched |
+ * | thinking | reasoning blocks | untouched |
+ * | system | `system/message` | untouched |
+ * | cards | L3 nodes this plugin already elided | untouched |
+ *
+ * Measurement is derived from the live surface, so it answers "what is in the
+ * window right now", not "what was written historically".
+ *
+ * @module dsh-context-classification/lanes
+ */
+
+import { isCardText } from './cards.js'
+import { codePointLength, textOf } from './text.js'
+
+/** Ordered lane catalog; the report prints in this order. */
+export const LANES = Object.freeze([
+  { key: 'tool-output', label: 'L3 tool output', policy: 'card-ified' },
+  { key: 'tool-call-args', label: 'L3b call arguments', policy: 'kept' },
+  { key: 'user', label: 'L1 user intent', policy: 'kept' },
+  { key: 'summary', label: 'L2 summaries', policy: 'kept' },
+  { key: 'system', label: 'system prompt', policy: 'kept' },
+  { key: 'assistant', label: 'assistant prose', policy: 'kept' },
+  { key: 'thinking', label: 'reasoning', policy: 'kept' },
+  { key: 'cards', label: 'index cards', policy: 'kept' },
+  { key: 'images', label: 'images', policy: 'kept' },
+  { key: 'other', label: 'other', policy: 'kept' },
+])
+
+const LANE_LABEL = new Map(LANES.map(lane => [lane.key, lane.label]))
+
+/**
+ * Rough token estimate for mixed Chinese/English text.
+ *
+ * Tokenizers differ, so this is a heuristic: CJK code points cost about half a
+ * token each, Latin text about a third. It exists to make the report readable,
+ * not to replace `ctx.tokenMeter`.
+ *
+ * @param {string} text sample text.
+ * @returns {number} estimated tokens.
+ */
+export function estimateTokens(text) {
+  if (typeof text !== 'string' || text.length === 0) return 0
+  const sample = text.length > 6000 ? text.slice(0, 6000) : text
+  let cjk = 0
+  let total = 0
+  for (const char of sample) {
+    total++
+    const code = char.codePointAt(0) ?? 0
+    if (
+      (code >= 0x3040 && code <= 0x30ff) // kana
+      || (code >= 0x3400 && code <= 0x4dbf) // CJK ext A
+      || (code >= 0x4e00 && code <= 0x9fff) // CJK
+      || (code >= 0xac00 && code <= 0xd7af) // hangul
+      || (code >= 0xf900 && code <= 0xfaff) // CJK compatibility
+      || (code >= 0xff00 && code <= 0xffef) // fullwidth forms
+    ) cjk++
+  }
+  if (total === 0) return 0
+  const sampleTokens = cjk * 0.55 + (total - cjk) / 3.6
+  // Extrapolate the sample's density to the whole string.
+  const scale = codePointLength(text) / total
+  return Math.max(1, Math.round(sampleTokens * scale))
+}
+
+/**
+ * Bucket one content block by lane.
+ * @param {{ type?: string, text?: string, arguments?: unknown }} block content block.
+ * @param {string} role owning message role.
+ * @param {string} sourceKind message `source.kind`, when known.
+ * @returns {string} lane key.
+ */
+export function laneOfBlock(block, role, sourceKind) {
+  if (block === null || typeof block !== 'object') return 'other'
+  const type = typeof block.type === 'string' ? block.type : ''
+  if (type === 'text') {
+    if (role === 'tool') return isCardText(block.text ?? '') ? 'cards' : 'tool-output'
+    if (role === 'user') return sourceKind === undefined || sourceKind === 'user' ? 'user' : 'summary'
+    if (role === 'assistant') return 'assistant'
+    if (role === 'system') return 'system'
+    if (role === 'developer') return 'system'
+    return 'other'
+  }
+  if (type === 'image' || type === 'image_url') return 'images'
+  if (type === 'reasoning' || type === 'thinking' || type === 'reasoning_text') return 'thinking'
+  if (type === 'tool-call' || type === 'tool_call' || type === 'tool-use' || type === 'function_call') {
+    return 'tool-call-args'
+  }
+  // Unknown block that still carries call arguments is L3b by shape.
+  if (block.arguments !== undefined) return 'tool-call-args'
+  return 'other'
+}
+
+/**
+ * Measure the current surface by lane.
+ * @param {object} session live session (anything with `surface.nodes`, `eventAt`, `deriveEventMessage`).
+ * @returns {{
+ *   lanes: { key: string, label: string, policy: string, nodes: number, chars: number, tokens: number }[],
+ *   totalChars: number,
+ *   totalTokens: number,
+ *   nodes: number,
+ *   cardNodes: number,
+ * }} measurement.
+ */
+export function measureSession(session) {
+  const totals = new Map(LANES.map(lane => [lane.key, { nodes: 0, chars: 0, tokens: 0 }]))
+  let totalChars = 0
+  let totalTokens = 0
+  let nodes = 0
+  let cardNodes = 0
+
+  const seqs = Array.isArray(session?.surface?.nodes) ? session.surface.nodes : []
+  for (const seq of seqs) {
+    let event
+    let message
+    try {
+      event = session.eventAt(seq)
+      if (event === undefined || event === null) continue
+      message = session.deriveEventMessage(event)
+    } catch {
+      continue
+    }
+    if (message === null || message === undefined) continue
+    nodes++
+    const sourceKind = typeof message.source?.kind === 'string' ? message.source.kind : undefined
+    const blocks = Array.isArray(message.content) ? message.content : []
+    let messageChars = 0
+    let primary = 'other'
+    let primaryChars = -1
+    for (const block of blocks) {
+      const lane = laneOfBlock(block, message.role, sourceKind)
+      const text = textOf([block])
+      const chars = text.length > 0 ? codePointLength(text) : 0
+      const bucket = totals.get(lane) ?? totals.get('other')
+      bucket.nodes++
+      bucket.chars += chars
+      bucket.tokens += estimateTokens(text)
+      messageChars += chars
+      if (chars > primaryChars) { primaryChars = chars; primary = lane }
+    }
+    if (primary === 'cards') cardNodes++
+    totalChars += messageChars
+    totalTokens += estimateTokens(textOf(blocks))
+  }
+
+  const lanes = LANES.map(lane => ({
+    key: lane.key,
+    label: LANE_LABEL.get(lane.key) ?? lane.key,
+    policy: lane.policy,
+    nodes: totals.get(lane.key)?.nodes ?? 0,
+    chars: totals.get(lane.key)?.chars ?? 0,
+    tokens: totals.get(lane.key)?.tokens ?? 0,
+  }))
+  return { lanes, totalChars, totalTokens, nodes, cardNodes }
+}
+
+/**
+ * Render a measurement as a fixed-width report for the model and the person.
+ * @param {ReturnType<typeof measureSession>} measurement measured lanes.
+ * @param {{ stored: { count: number, chars: number }, storeRoot: string, enabled: boolean }} extra store facts.
+ * @returns {string} report text.
+ */
+export function formatReport(measurement, extra) {
+  const rows = measurement.lanes.filter(lane => lane.chars > 0)
+  const width = Math.max(...rows.map(row => row.label.length), 12)
+  const lines = [
+    `context lanes — ${measurement.nodes} surface nodes, ~${measurement.totalTokens.toLocaleString('en-US')} tokens`,
+    '',
+    `${'lane'.padEnd(width)}  ${'nodes'.padStart(6)}  ${'chars'.padStart(10)}  ${'tokens'.padStart(9)}  share`,
+  ]
+  for (const row of rows) {
+    const share = measurement.totalChars === 0 ? 0 : (row.chars / measurement.totalChars) * 100
+    lines.push(
+      `${row.label.padEnd(width)}  ${String(row.nodes).padStart(6)}  `
+      + `${row.chars.toLocaleString('en-US').padStart(10)}  ${String(row.tokens).padStart(9)}  ${share.toFixed(1)}%`
+    )
+  }
+  lines.push('')
+  lines.push(`index cards on the surface: ${measurement.cardNodes}`)
+  lines.push(`originals stored for this session: ${extra.stored.count} (${extra.stored.chars.toLocaleString('en-US')} chars)`)
+  lines.push(`store: ${extra.storeRoot}`)
+  lines.push(`rewriting: ${extra.enabled ? 'enabled' : 'disabled'}`)
+  lines.push('')
+  lines.push('Token counts are estimates (CJK ≈ 0.55, Latin ≈ 1/3.6 per character); the harness token meter remains authoritative.')
+  return lines.join('\n')
+}

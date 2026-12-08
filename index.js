@@ -1,0 +1,64 @@
+/**
+ * dsh-context-classification — typed context lanes for DeepSeek Harness.
+ *
+ * The session surface is one flat sequence of messages, so nothing distinguishes
+ * a two-line user instruction from a 200 KB command dump. This plugin adds the
+ * missing distinction at the only point where it can act: before each model
+ * request. Oversized tool results are written to disk verbatim and replaced by a
+ * small index card carrying a recall id; the model pulls the original back with
+ * `context_recall` when it actually needs it.
+ *
+ * What it does not do: it never rewrites user intent, system prompts, assistant
+ * prose, or compaction summaries, and it never summarizes. Elision is lossless
+ * by construction — the evidence moves out of the window, it does not disappear.
+ *
+ * @module dsh-context-classification
+ */
+
+import { resolveConfig } from './src/config.js'
+import { OriginalStore, defaultStoreRoot } from './src/store.js'
+import { applyPass } from './src/surface.js'
+import { registerTools } from './src/tools.js'
+
+/** Plugin row name used by the bundle patch. */
+export const name = 'context-classification'
+
+/** Both tools and the `agent/pre-step` hook depend on these services. */
+export const inject = ['tools']
+
+/**
+ * Activate the plugin for one profile.
+ * @param {object} ctx cordis plugin context.
+ * @param {Record<string, unknown>} [rawConfig] the row's `config` object.
+ * @returns {void}
+ */
+export function apply(ctx, rawConfig = {}) {
+  const config = resolveConfig(rawConfig)
+  const store = new OriginalStore(config.storeDir === '' ? defaultStoreRoot() : config.storeDir).ensure()
+  const counters = { landed: 0, charsSaved: 0, passes: 0, failures: 0 }
+  const telemetry = { stats: () => ({ ...counters }) }
+
+  registerTools(ctx, { config, store, telemetry })
+
+  ctx.on('agent/pre-step', async ({ agent, signal }, next) => {
+    if (config.enabled && signal?.aborted !== true) {
+      try {
+        const result = applyPass(agent.session, config, store)
+        if (result.landed.length > 0) {
+          counters.landed += result.landed.length
+          counters.charsSaved += result.charsSaved
+          counters.passes++
+          const ids = result.landed.map(card => `${card.id}(${card.tool === '' ? 'tool' : card.tool} ${card.chars}ch)`).join(', ')
+          ctx.logger?.info?.(`context-classification: elided ${result.landed.length} tool result(s) [${ids}], ~${result.charsSaved} chars off the surface`)
+        }
+      } catch (error) {
+        // A rewrite failure must never cost the turn: keep the full result in
+        // the window and report the defect instead.
+        counters.failures++
+        const message = error instanceof Error ? error.message : String(error)
+        ctx.logger?.warn?.(`context-classification: rewrite skipped this step: ${message}`)
+      }
+    }
+    return next()
+  })
+}

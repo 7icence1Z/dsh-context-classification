@@ -1,0 +1,169 @@
+/**
+ * Model-facing tools: `context_recall` and `context_lanes`.
+ *
+ * These are registered as plain tool definitions (no `defineTool` import) so
+ * the plugin keeps zero runtime dependencies on harness packages and installs
+ * into a profile without resolution ambiguity.
+ *
+ * @module dsh-context-classification/tools
+ */
+
+import { recallOriginal } from './recall.js'
+import { formatReport, measureSession } from './lanes.js'
+
+/**
+ * Render one recall result as model-facing text.
+ * @param {import('./recall.js').RecallResult} value recall outcome.
+ * @returns {{ type: 'text', text: string }[]} content blocks.
+ */
+export function renderRecall(value) {
+  const lines = []
+  if (!value.found) {
+    lines.push(`[context_recall] not found: ${value.id ?? '(no id)'}`)
+    if (value.note !== undefined) lines.push(value.note)
+    return [{ type: 'text', text: lines.join('\n') }]
+  }
+  const source = value.source !== undefined && value.source !== 'local' ? ` · inherited from session ${value.source}` : ''
+  lines.push(
+    `[context_recall ${value.id}] ${value.tool === '' || value.tool === undefined ? 'tool output' : `${value.tool} output`}`
+    + ` · ${(value.chars ?? 0).toLocaleString('en-US')} chars · ${(value.lines ?? 0).toLocaleString('en-US')} lines${source}`,
+  )
+  if (value.matches !== undefined) {
+    lines.push(`${value.matches.length} matching line(s)${value.truncated === true ? ' (capped)' : ''}:`)
+    for (const match of value.matches) lines.push(`L${match.line}: ${match.text}`)
+    if (value.matches.length === 0) lines.push('(no line matched; try a shorter pattern or mode "slice")')
+  } else if (typeof value.text === 'string') {
+    lines.push(value.text)
+    if (value.truncated === true) lines.push('[truncated]')
+  }
+  if (typeof value.note === 'string' && value.note.length > 0) lines.push(`note: ${value.note}`)
+  return [{ type: 'text', text: lines.join('\n') }]
+}
+
+/**
+ * Register both tools on the tool registry.
+ * @param {object} ctx plugin context carrying `tools`.
+ * @param {object} deps resolved dependencies.
+ * @param {object} deps.config resolved plugin config.
+ * @param {import('./store.js').OriginalStore} deps.store originals store.
+ * @param {{ stats: () => { landed: number, charsSaved: number, passes: number } }} deps.telemetry process-wide counters.
+ * @returns {void}
+ */
+export function registerTools(ctx, { config, store, telemetry }) {
+  const limits = { budgetChars: config.recallBudgetChars }
+
+  ctx.tools.register({
+    name: 'context_recall',
+    description:
+      'Read back the verbatim original of one elided tool output. Cards in the conversation look like '
+      + '"[cc-card r4213] … elided"; pass that id here. Use mode "grep" to find a line instead of reading '
+      + 'a huge result, or mode "slice" with offset/limit to page through it. Results are budgeted.',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Card id exactly as printed on the card, e.g. "r4213".' },
+        mode: {
+          type: 'string',
+          enum: ['full', 'grep', 'slice'],
+          description: 'full (default) returns the text or its head and tail; grep returns matching lines; slice returns offset..offset+limit.',
+        },
+        pattern: { type: 'string', description: 'grep mode: JavaScript regular expression, case-insensitive.' },
+        offset: { type: 'integer', description: 'slice mode, and page start for a budgeted full read: code-point offset.' },
+        limit: { type: 'integer', description: 'slice mode, and page size for a budgeted full read: code points.' },
+        maxMatches: { type: 'integer', description: 'grep mode: maximum matching lines, default 40, max 200.' },
+      },
+      required: ['id'],
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          id: { type: 'string' },
+          found: { type: 'boolean' },
+          tool: { type: 'string' },
+          chars: { type: 'integer' },
+          lines: { type: 'integer' },
+          text: { type: 'string' },
+          matches: {
+            type: 'array',
+            items: { type: 'object', properties: { line: { type: 'integer' }, text: { type: 'string' } } },
+          },
+          truncated: { type: 'boolean' },
+          note: { type: 'string' },
+          source: { type: 'string' },
+        },
+        required: ['id', 'found'],
+        additionalProperties: true,
+      },
+      render: (_args, value) => renderRecall(value),
+    },
+    isConcurrencySafe: () => true,
+    async execute(args, exec) {
+      const sessionId = String(exec.agent?.session?.id ?? '')
+      if (sessionId === '') throw new Error('context_recall needs a calling agent session; it cannot run outside one')
+      return recallOriginal(store, sessionId, args, limits)
+    },
+  })
+
+  ctx.tools.register({
+    name: 'context_lanes',
+    description:
+      'Report how the current context window is actually composed: characters and estimated tokens per typed lane '
+      + '(user intent, tool output, call arguments, summaries, system prompt, reasoning, index cards), plus how many '
+      + 'originals this plugin has elided. Use it to decide whether tool output or history is filling the window.',
+    parameters: { type: 'object', properties: {} },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          nodes: { type: 'integer' },
+          totalChars: { type: 'integer' },
+          totalTokens: { type: 'integer' },
+          cardNodes: { type: 'integer' },
+          lanes: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                key: { type: 'string' },
+                label: { type: 'string' },
+                policy: { type: 'string' },
+                nodes: { type: 'integer' },
+                chars: { type: 'integer' },
+                tokens: { type: 'integer' },
+              },
+            },
+          },
+          stored: { type: 'object', properties: { count: { type: 'integer' }, chars: { type: 'integer' } } },
+          storeRoot: { type: 'string' },
+          enabled: { type: 'boolean' },
+        },
+        required: ['nodes', 'totalChars', 'lanes'],
+        additionalProperties: true,
+      },
+      render: (_args, value) => [{
+        type: 'text',
+        text: formatReport(
+          { lanes: value.lanes, totalChars: value.totalChars, totalTokens: value.totalTokens, nodes: value.nodes, cardNodes: value.cardNodes },
+          { stored: value.stored, storeRoot: value.storeRoot, enabled: value.enabled },
+        ),
+      }],
+    },
+    isConcurrencySafe: () => true,
+    async execute(_args, exec) {
+      const session = exec.agent?.session
+      if (session === undefined) throw new Error('context_lanes needs a calling agent session; it cannot run outside one')
+      const measurement = measureSession(session)
+      const counts = telemetry.stats()
+      return {
+        ...measurement,
+        stored: store.inventory(String(session.id)),
+        storeRoot: store.root,
+        enabled: config.enabled,
+        landed: counts.landed,
+        charsSaved: counts.charsSaved,
+        passes: counts.passes,
+      }
+    },
+  })
+}
