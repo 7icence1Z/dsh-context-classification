@@ -75,9 +75,17 @@ export function decide(input) {
   }
   if (indexFromEnd < config.keepRecentResults) return { ...keep, reason: 'recent result' }
   if (chars <= config.thresholdChars) return { ...keep, reason: 'below threshold' }
-  const cardChars = config.headChars + config.tailChars + CARD_OVERHEAD_CHARS
-  if (chars - cardChars < config.minSavingsChars) return { ...keep, reason: 'savings below minSavingsChars' }
-  return { cardify: true, reason: '', headChars: config.headChars, tailChars: config.tailChars, savings: chars - cardChars }
+  // Reserve metadata and a threshold-relative saving before allocating excerpts.
+  // Runtime policy may lower the threshold below the configured excerpt size.
+  const savingsFloor = Math.min(config.minSavingsChars, Math.max(1, Math.floor(config.thresholdChars * 0.2)))
+  const configuredExcerpts = config.headChars + config.tailChars
+  const excerptBudget = Math.min(configuredExcerpts, Math.max(0, chars - CARD_OVERHEAD_CHARS - savingsFloor))
+  const headChars = excerptBudget === configuredExcerpts ? config.headChars
+    : configuredExcerpts === 0 ? 0 : Math.floor(excerptBudget * config.headChars / configuredExcerpts)
+  const tailChars = excerptBudget - headChars
+  const cardChars = excerptBudget + CARD_OVERHEAD_CHARS
+  if (chars - cardChars < savingsFloor) return { ...keep, reason: 'savings below adaptive minimum' }
+  return { cardify: true, reason: '', headChars, tailChars, savings: chars - cardChars, savingsFloor }
 }
 
 /**
@@ -157,13 +165,13 @@ export function applyPass(session, config, store, clock = { now: () => Date.now(
   /**
    * Replace one candidate with its card, or record why that was refused.
    * @param {{ seq: number, event: object, message: object, tool: string, text: string,
-   *   headChars: number, tailChars: number, reason: string }} input the rewrite.
+   *   headChars: number, tailChars: number, reason: string, savingsFloor?: number }} input the rewrite.
    * @returns {number} characters removed from the surface, or 0 when nothing landed.
    */
   /** Cards already on the surface, for the per-session cap. */
   let cardsOnSurface = 0
 
-  const land = ({ seq, event, message, tool, text, headChars, tailChars, reason }) => {
+  const land = ({ seq, event, message, tool, text, headChars, tailChars, reason, savingsFloor = config.minSavingsChars }) => {
     if (acc.landed.length >= config.maxCardsPerPass) return 0
     if (config.maxCardsPerSession > 0 && cardsOnSurface >= config.maxCardsPerSession) {
       acc.skipped.push({ seq, reason: 'session card limit reached' })
@@ -191,15 +199,16 @@ export function applyPass(session, config, store, clock = { now: () => Date.now(
       return 0
     }
     const saved = chars - cardChars
-    if (saved < (reason === 'over L3 budget' ? config.minStubSavings : config.minSavingsChars)) {
+    if (saved < (reason === 'over L3 budget' ? config.minStubSavings : savingsFloor)) {
       acc.skipped.push({ seq, reason: 'savings below the floor for this pass' })
       return 0
     }
     store.save({
       id,
-      // A shared (family) index is keyed by the delegation root, so a subagent's
-      // cards are readable from the main agent and vice versa.
-      sessionId: config.storeKey ?? String(session.id),
+      // Filed under the session that produced it. A family index shares reads
+      // through the store's directory scan, but two logs can reuse the same seq,
+      // and a seq-only name in one shared directory would overwrite silently.
+      sessionId: String(session.id),
       seq,
       callId: message.toolCallId ?? message.source?.callId ?? '',
       tool,
@@ -273,7 +282,7 @@ export function applyPass(session, config, store, clock = { now: () => Date.now(
       acc.skipped.push({ seq, reason: verdict.reason })
       continue
     }
-    land({ ...found, headChars: verdict.headChars, tailChars: verdict.tailChars, reason: 'above threshold' })
+    land({ ...found, headChars: verdict.headChars, tailChars: verdict.tailChars, savingsFloor: verdict.savingsFloor, reason: 'above threshold' })
   }
 
   // Pass 2 — lane budget: L3 as a whole has outgrown its share of the window.
@@ -284,6 +293,24 @@ export function applyPass(session, config, store, clock = { now: () => Date.now(
     if (over > 0) {
       const fresh = collectResults(session)
       const freshNames = toolNames(session)
+      // Cache economics. Rewriting a historical node invalidates the provider's
+      // prefix cache from that node onward, so the next request re-prefills the
+      // whole tail once, while the saving is collected on every request after
+      // it. Skip a rewrite whose tail is more than `cacheFactor` times the size
+      // it would free: the break-even is then beyond the turns most sessions
+      // still have, and shortening the window would cost more than it saves.
+      const estimates = fresh.map(entry => {
+        try {
+          const message = session.deriveEventMessage(entry.event)
+          return Math.max(0, codePointLength(textOf(message?.content)) - CARD_OVERHEAD_CHARS)
+        } catch {
+          return 0
+        }
+      })
+      const tailChars = new Array(fresh.length + 1).fill(0)
+      for (let index = fresh.length - 1; index >= 0; index--) {
+        tailChars[index] = tailChars[index + 1] + estimates[index]
+      }
       for (let index = 0; index < fresh.length && over > 0; index++) {
         if (acc.landed.length >= config.maxCardsPerPass) break
         if (fresh.length - 1 - index < config.keepRecentResults) continue
@@ -299,6 +326,10 @@ export function applyPass(session, config, store, clock = { now: () => Date.now(
         if (isCardText(text)) continue
         const tool = freshNames.get(message.toolCallId) ?? freshNames.get(message.source?.callId) ?? ''
         if (tool !== '' && config.protectedTools.includes(tool)) continue
+        if (config.cacheAware && tailChars[index + 1] > estimates[index] * config.cacheFactor) {
+          acc.skipped.push({ seq, reason: 'cache: tail larger than the saving' })
+          continue
+        }
         const saved = land({ seq, event, message, tool, text, headChars: 0, tailChars: 0, reason: 'over L3 budget' })
         if (saved > 0) over -= saved
       }

@@ -49,6 +49,10 @@ export const DEFAULTS = Object.freeze({
   l1Anchors: true,
   /** How many archived message ids one anchor line lists. */
   l1AnchorMaxIds: 12,
+  /** Skip a historical rewrite when it would re-prefill more than it saves. */
+  cacheAware: true,
+  /** Break-even in turns: rewrite only when saved x factor >= the suffix it invalidates. */
+  cacheFactor: 3,
 })
 
 const NUMBER_FIELDS = [
@@ -66,6 +70,7 @@ const NUMBER_FIELDS = [
   'l3BudgetShare',
   'minStubSavings',
   'l1AnchorMaxIds',
+  'cacheFactor',
 ]
 
 /** Conservative card overhead: markers, size line, and the recall hint. */
@@ -98,7 +103,7 @@ export function resolveConfig(raw = {}) {
   }
 
   const config = { ...DEFAULTS }
-  for (const key of ['enabled', 'l1Anchors']) {
+  for (const key of ['enabled', 'l1Anchors', 'cacheAware']) {
     if (raw[key] === undefined) continue
     if (typeof raw[key] !== 'boolean') throw new Error(`context-classification: \`${key}\` must be a boolean`)
     config[key] = raw[key]
@@ -112,7 +117,7 @@ export function resolveConfig(raw = {}) {
   }
   if (config.recallBudgetChars < 500) throw new Error('context-classification: `recallBudgetChars` must be >= 500')
   if (config.l3BudgetShare > 100) throw new Error('context-classification: `l3BudgetShare` must be a percentage (0-100)')
-  if (config.l1AnchorMaxIds < 1) throw new Error('context-classification: `l1AnchorMaxIds` must be >= 1')
+  if (config.cacheFactor < 1) throw new Error('context-classification: `cacheFactor` must be >= 1')
   if (raw.protectedTools !== undefined) {
     if (!Array.isArray(raw.protectedTools) || raw.protectedTools.some(name => typeof name !== 'string')) {
       throw new Error('context-classification: `protectedTools` must be an array of tool names')

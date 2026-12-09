@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 
 import { resolveConfig } from '../src/config.js'
-import { policyPath, applyPolicy, policyDefaults, readPolicy, validatePolicyValue, writePolicy } from '../src/policy.js'
+import { policyPath, applyPolicy, policyDefaults, policyValuesFor, valuesForConfig, readPolicy, validatePolicyValue, writePolicy } from '../src/policy.js'
 import { familyRoot, sessionScope, storeKeyFor } from '../src/scope.js'
 import { OriginalStore } from '../src/store.js'
 import { applyPass } from '../src/surface.js'
@@ -50,6 +50,33 @@ test('policy: only keys the document sets override config', () => {
   } finally {
     cleanup()
   }
+})
+
+test('policy: effective settings inherit config and saved values can widen it', () => {
+  const { root, cleanup } = makeStore()
+  try {
+    const config = resolveConfig({ headChars: 300, tailChars: 200, thresholdChars: 2048,
+      maxCardsPerSession: 7, protectedTools: ['read'], keepRecentResults: 4 })
+    assert.deepEqual(policyValuesFor(config, readPolicy(root)), valuesForConfig(config))
+    const unchanged = applyPolicy(config, readPolicy(root).values, [])
+    assert.equal(unchanged.headChars, 300)
+    assert.equal(unchanged.tailChars, 200)
+    assert.equal(unchanged.maxCardsPerSession, 7)
+    assert.deepEqual(unchanged.protectedTools, ['read'])
+    writePolicy(root, { 'cards.maxChars': 3000, 'lanes.protectedTools': [], 'cards.thresholdChars': 8192 })
+    const policy = readPolicy(root)
+    const live = applyPolicy(config, policy.values, policy.explicit)
+    assert.equal(live.headChars + live.tailChars, 3000, 'saved size may exceed installed excerpts')
+    assert.deepEqual(live.protectedTools, [], 'an explicit empty list clears protected tools')
+    assert.equal(live.maxCardsPerSession, 7, 'schema default zero does not override installation')
+    assert.equal(live.keepRecentResults, 4)
+    assert.equal(policyValuesFor(config, policy)['cards.maxChars'], 3000)
+    assert.equal(policyValuesFor(config, policy)['lanes.keepRecent'], 4)
+    writePolicy(root, { 'reset.cards.maxChars': true, 'reset.lanes.protectedTools': true })
+    const reset = policyValuesFor(config, readPolicy(root))
+    assert.equal(reset['cards.maxChars'], 500)
+    assert.deepEqual(reset['lanes.protectedTools'], ['read'])
+  } finally { cleanup() }
 })
 
 test('policy: values are validated, and a bad one is reported instead of stored', () => {
@@ -149,8 +176,11 @@ test('policy: sharing "family" gives a grandchild one index with the root, "none
     const landed = applyPass(child, shared, store)
     assert.equal(landed.landed.length, 1)
     const id = landed.landed[0].id
-    assert.equal(store.readLocal('root', id).text.length, 4000)
-    assert.equal(store.readLocal(child.id, id), null, 'the child id keeps its own empty index')
+    // Filed under the producer, readable across the family: two logs may reuse a
+    // seq, so a shared directory may not key files by seq alone.
+    assert.equal(store.readLocal(child.id, id).text.length, 4000)
+    assert.equal(store.readLocal('root', id), null, 'the root directory holds only its own files')
+    assert.equal(store.load('root', id).record.text.length, 4000, 'the family read finds it by scanning')
   } finally {
     cleanup()
   }

@@ -39,6 +39,8 @@ test('budget: the long tail of medium results is carded once L3 outgrows its sha
     maxCardsPerPass: 6,
     l3BudgetShare: 40,
     minStubSavings: 200,
+    // This test isolates the budget pass; cache economics have their own test.
+    cacheAware: false,
   })
   const session = new FakeSession()
   for (let index = 0; index < 10; index++) {
@@ -125,4 +127,33 @@ test('budget: share 0 disables the pass entirely', (t) => {
   for (let index = 0; index < 5; index++) session.pushTool('pwsh', `call-${index}`, 'v'.repeat(3000))
 
   assert.deepEqual(applyPass(session, config, store).landed, [])
+})
+
+test('budget: cache economics defer a rewrite whose tail is larger than the saving', (t) => {
+  const store = makeStore(t)
+  const build = (cacheAware) => {
+    const config = resolveConfig({
+      thresholdChars: 4096,
+      headChars: 700,
+      tailChars: 300,
+      keepRecentResults: 1,
+      maxCardsPerPass: 6,
+      l3BudgetShare: 40,
+      minStubSavings: 200,
+      cacheAware,
+      cacheFactor: 3,
+    })
+    const session = new FakeSession()
+    for (let index = 0; index < 10; index++) {
+      session.pushTool('pwsh', `call-${index}`, String(index).repeat(900))
+    }
+    return applyPass(session, config, store).landed.length
+  }
+  const without = build(false)
+  const guarded = build(true)
+  assert.equal(without > 0, true)
+  // Each medium result frees a few hundred chars, while the tail behind it is
+  // thousands: the deep ones are deferred, only those with a short tail land.
+  assert.equal(guarded > 0, true)
+  assert.equal(guarded < without, true)
 })

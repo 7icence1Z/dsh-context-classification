@@ -8,9 +8,9 @@ import { resolveConfig } from '../src/config.js'
 import { isCardText } from '../src/cards.js'
 import { recallOriginal } from '../src/recall.js'
 import { OriginalStore } from '../src/store.js'
-import { applyPass } from '../src/surface.js'
+import { applyPass, decide } from '../src/surface.js'
 import { renderRecall } from '../src/tools.js'
-import { textOf } from '../src/text.js'
+import { codePointLength, textOf } from '../src/text.js'
 
 import { FakeSession } from './fake-session.mjs'
 
@@ -18,6 +18,50 @@ function makeStore() {
   const root = mkdtempSync(join(tmpdir(), 'cc-pass-'))
   return { store: new OriginalStore(root).ensure(), root, cleanup: () => rmSync(root, { recursive: true, force: true }) }
 }
+
+test('pass: low runtime thresholds shrink excerpts and preserve verbatim originals', () => {
+  const { store, cleanup } = makeStore()
+  try {
+    // Install with a valid large threshold, then emulate a lower runtime policy.
+    const config = { ...resolveConfig({ thresholdChars: 4096, headChars: 840, tailChars: 360, keepRecentResults: 2, l3BudgetShare: 0, cacheAware: true }), thresholdChars: 1000 }
+    for (const length of [1001, 1100, 1300]) {
+      const session = new FakeSession('low-threshold-' + length)
+      const original = '甲🙂'.repeat(Math.floor(length / 2)) + (length % 2 ? '乙' : '')
+      assert.equal(codePointLength(original), length)
+      session.pushTool('read', 'old', original)
+      session.pushTool('read', 'recent-1', 'recent one')
+      session.pushTool('read', 'recent-2', 'recent two')
+      const result = applyPass(session, config, store)
+      assert.equal(result.landed.length, 1, `length ${length} must trigger`)
+      const replacement = session.deriveEventMessage(session.eventAt(session.resultSeqs()[0]))
+      const card = textOf(replacement.content)
+      assert.ok(isCardText(card))
+      assert.ok(codePointLength(card) <= length - 200, 'adaptive saving remains positive')
+      assert.equal(store.load(session.id, result.landed[0].id).record.text, original)
+      const recalled = recallOriginal(store, session.id, { id: result.landed[0].id }, { budgetChars: 20000 })
+      assert.equal(recalled.found, true)
+      assert.equal(recalled.text, original)
+      const recent = session.resultSeqs().slice(-2).map(seq => textOf(session.deriveEventMessage(session.eventAt(seq)).content))
+      assert.deepEqual(recent, ['recent one', 'recent two'])
+    }
+    for (const length of [999, 1000]) {
+      const session = new FakeSession('below-' + length)
+      session.pushTool('read', 'short', 'x'.repeat(length))
+      assert.equal(applyPass(session, { ...config, keepRecentResults: 0 }, store).landed.length, 0)
+    }
+  } finally { cleanup() }
+})
+
+test('pass: adaptive excerpts keep configured limits for large output and preserve guards', () => {
+  const config = { ...resolveConfig({ headChars: 840, tailChars: 360 }), thresholdChars: 1000 }
+  const base = { text: 'x'.repeat(10000), tool: 'read', indexFromEnd: 2, config }
+  const large = decide(base)
+  assert.equal(large.cardify, true)
+  assert.equal(large.headChars, 840)
+  assert.equal(large.tailChars, 360)
+  assert.equal(decide({ ...base, indexFromEnd: 0 }).cardify, false)
+  assert.equal(decide({ ...base, config: { ...config, protectedTools: ['read'] } }).cardify, false)
+})
 
 test('pass: an old oversized result becomes a card, the newest stay verbatim', () => {
   const { store, cleanup } = makeStore()
@@ -188,6 +232,37 @@ test('recall: full, grep, slice, budget paging, and misses', () => {
     const rendered = renderRecall(grep)
     assert.match(rendered[0].text, /^\[context_recall r42\] pwsh output/)
     assert.match(rendered[0].text, /L4: line 3 value=3/)
+  } finally {
+    cleanup()
+  }
+})
+
+test('pass: a carded result keeps its deterministic facts on the surface', () => {
+  const { store, cleanup } = makeStore()
+  try {
+    const config = resolveConfig({ keepRecentResults: 1, thresholdChars: 1024, headChars: 80, tailChars: 40 })
+    const session = new FakeSession()
+    session.pushUser('run the suite')
+    const body = [
+      'Running tests...',
+      '[exit code: 1]',
+      'TypeError: cannot read properties of undefined (reading charAt)',
+      '# pass 61',
+      '# fail 2',
+      'C:\\work\\src\\store.js',
+    ].join('\n') + '\n' + 'x'.repeat(2000)
+    session.pushTool('pwsh', 'call-1', body)
+    session.pushTool('read', 'call-2', 'small')
+    const result = applyPass(session, config, store)
+    assert.equal(result.landed.length, 1)
+    const text = session.events
+      .map(event => textOf(event.data?.message?.content))
+      .find(candidate => isCardText(candidate))
+    assert.equal(typeof text, 'string')
+    assert.match(text, /facts: exit 1/)
+    assert.match(text, /TypeError: cannot read properties of undefined/)
+    assert.match(text, /61 passed, 2 failed/)
+    assert.match(text, /store\.js/)
   } finally {
     cleanup()
   }

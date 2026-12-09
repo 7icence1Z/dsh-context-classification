@@ -22,6 +22,7 @@ import { sessionScope, storeKeyFor } from './src/scope.js'
 import { OriginalStore, defaultStoreRoot } from './src/store.js'
 import { applyPass } from './src/surface.js'
 import { registerCommands } from './src/commands.js'
+import { registerSettings } from './src/settings.js'
 import { registerTools } from './src/tools.js'
 
 /** Plugin row name used by the bundle patch. */
@@ -51,8 +52,12 @@ export function apply(ctx, rawConfig = {}) {
 
   registerTools(ctx, { config, store, telemetry })
 
-  // `/context` and the composer pill read the same snapshot. The command service
-  // is injected softly: a host without it keeps the tools and the pre-step hook.
+  ctx.inject?.(['typert', 'sessions'], (scoped) => {
+    registerSettings(scoped, { config, store })
+  })
+
+  // Keep the human-facing /cc command separate from the quiet settings API.
+  // A host without commands still keeps settings, tools, and the pre-step hook.
   ctx.inject?.(['commands'], (scoped) => {
     registerCommands(scoped, { config, store })
   })
@@ -61,8 +66,8 @@ export function apply(ctx, rawConfig = {}) {
       try {
         // Policy is read every step: a settings change takes effect on the next
         // step, without reloading the plugin or restarting the harness.
-        const policy = readPolicy(config.storeDir === '' ? defaultStoreRoot() : config.storeDir)
-        const live = { ...applyPolicy(config, policy.values, policy.explicit), storeKey: storeKeyFor(config.storeDir === '' ? defaultStoreRoot() : config.storeDir, agent.session, policy.values) }
+        const policy = readPolicy(store.root)
+        const live = { ...applyPolicy(config, policy.values, policy.explicit), storeKey: storeKeyFor(store.root, agent.session, policy.values) }
         if (live.storeKey !== String(agent.session.id)) {
           ctx.logger?.debug?.(`context-classification: session ${agent.session.id} shares the index of ${live.storeKey}`)
         }

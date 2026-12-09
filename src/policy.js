@@ -5,9 +5,8 @@
  * Config (`cordis.patch.yml`) is the *installed* shape of the plugin — it is
  * versioned with the profile and edited by whoever deploys DSH. Policy is the
  * *operating* shape — nearest-wins, safe to change mid-session, and persisted
- * next to the originals so it survives a reload. Nothing here can make the
- * plugin do something its config forbids: policy overlays config, it never
- * replaces validation.
+ * next to the originals so it survives a reload. Explicit, validated policy
+ * values override installation defaults on the next request.
  *
  * @module dsh-context-classification/policy
  */
@@ -41,6 +40,8 @@ export const POLICY_SCHEMA = Object.freeze({
   'subagents.allowRecall': { type: 'bool', default: true },
   'sharing.scope': { type: 'enum', values: ['none', 'family'], default: 'none' },
   'recall.budgetChars': { type: 'int', min: 500, max: 200000, default: 20000 },
+  'lanes.cacheAware': { type: 'bool', default: true },
+  'lanes.cacheFactor': { type: 'int', min: 1, max: 50, default: 3 },
 })
 
 /** Flatten the schema into `key -> default`. */
@@ -191,9 +192,8 @@ function sortKeys(values) {
 /**
  * Overlay a policy document onto a resolved config.
  *
- * Policy can narrow but never widen: a `maxPerStep` of 0 means "no cards", and
- * the config's own hard limits (threshold >= 400, etc.) still apply because the
- * result goes through the same code paths.
+ * Only explicitly saved keys override installation defaults. Schema validation
+ * happens when reading/writing policy; installation defaults are not hard caps.
  *
  * @param {object} config resolved config from `resolveConfig`.
  * @param {Record<string, unknown>} values policy values.
@@ -205,24 +205,52 @@ export function applyPolicy(config, values, explicit) {
   // leave the installed config exactly as the profile wrote it.
   const set = explicit === undefined ? Object.keys(values) : explicit
   const pick = key => (set.includes(key) ? values[key] : undefined)
-  const maxChars = pick('cards.maxChars') ?? config.headChars + config.tailChars
-  const head = Math.max(1, Math.round(maxChars * 0.7))
-  const tail = Math.max(0, maxChars - head)
+  const maxChars = pick('cards.maxChars')
+  const head = maxChars === undefined ? config.headChars : Math.max(1, Math.round(maxChars * 0.7))
+  const tail = maxChars === undefined ? config.tailChars : Math.max(0, maxChars - head)
   return {
     ...config,
     maxCardsPerPass: pick('cards.maxPerStep') ?? config.maxCardsPerPass,
-    maxCardsPerSession: pick('cards.maxPerSession') ?? 0,
-    headChars: Math.min(config.headChars, head),
-    tailChars: Math.min(config.tailChars, tail),
+    maxCardsPerSession: pick('cards.maxPerSession') ?? config.maxCardsPerSession,
+    headChars: head,
+    tailChars: tail,
     thresholdChars: pick('cards.thresholdChars') ?? config.thresholdChars,
     l3BudgetShare: pick('lanes.budgetShare') ?? config.l3BudgetShare,
     keepRecentResults: pick('lanes.keepRecent') ?? config.keepRecentResults,
-    protectedTools: pick('lanes.protectedTools')?.length > 0 ? pick('lanes.protectedTools') : config.protectedTools,
+    protectedTools: pick('lanes.protectedTools') ?? config.protectedTools,
     l1Anchors: pick('l1.anchors') ?? config.l1Anchors,
     l1AnchorMaxIds: pick('l1.anchorMaxIds') ?? config.l1AnchorMaxIds,
-    allowSubagentCards: pick('subagents.allowCards') ?? true,
-    allowSubagentRecall: pick('subagents.allowRecall') ?? true,
-    sharingScope: pick('sharing.scope') ?? 'none',
+    allowSubagentCards: pick('subagents.allowCards') ?? config.allowSubagentCards ?? true,
+    allowSubagentRecall: pick('subagents.allowRecall') ?? config.allowSubagentRecall ?? true,
+    sharingScope: pick('sharing.scope') ?? config.sharingScope ?? 'none',
     recallBudgetChars: pick('recall.budgetChars') ?? config.recallBudgetChars,
+    cacheAware: pick('lanes.cacheAware') ?? config.cacheAware,
+    cacheFactor: pick('lanes.cacheFactor') ?? config.cacheFactor,
   }
+}
+
+/** Convert an installed or effective config to the dotted keys used by settings. */
+export function valuesForConfig(config) {
+  return {
+    'cards.maxPerStep': config.maxCardsPerPass,
+    'cards.maxPerSession': config.maxCardsPerSession,
+    'cards.maxChars': config.headChars + config.tailChars,
+    'cards.thresholdChars': config.thresholdChars,
+    'lanes.budgetShare': config.l3BudgetShare,
+    'lanes.keepRecent': config.keepRecentResults,
+    'lanes.protectedTools': [...config.protectedTools],
+    'l1.anchors': config.l1Anchors,
+    'l1.anchorMaxIds': config.l1AnchorMaxIds,
+    'subagents.allowCards': config.allowSubagentCards ?? true,
+    'subagents.allowRecall': config.allowSubagentRecall ?? true,
+    'sharing.scope': config.sharingScope ?? 'none',
+    'recall.budgetChars': config.recallBudgetChars,
+    'lanes.cacheAware': config.cacheAware,
+    'lanes.cacheFactor': config.cacheFactor,
+  }
+}
+
+/** Effective settings: saved keys override installation defaults, never schema defaults. */
+export function policyValuesFor(config, policy) {
+  return valuesForConfig(applyPolicy(config, policy.values, policy.explicit))
 }

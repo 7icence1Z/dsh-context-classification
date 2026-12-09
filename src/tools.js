@@ -11,7 +11,7 @@
 import { recallOriginal } from './recall.js'
 import { formatReport, measureSession } from './lanes.js'
 import { staleCandidates, supersede } from './supersede.js'
-import { POLICY_SCHEMA, applyPolicy, policyPath as policyPathOf, readPolicy, writePolicy } from './policy.js'
+import { POLICY_SCHEMA, applyPolicy, valuesForConfig, policyPath as policyPathOf, readPolicy, writePolicy } from './policy.js'
 import { renderReportHtml } from './report.js'
 import { sessionScope, storeKeyFor } from './scope.js'
 
@@ -101,10 +101,12 @@ export function registerTools(ctx, { config, store, telemetry }) {
    */
   const liveFor = session => {
     const policy = readPolicy(store.root)
+    const live = applyPolicy(config, policy.values, policy.explicit)
+    const values = valuesForConfig(live)
     return {
-      ...applyPolicy(config, policy.values, policy.explicit),
-      storeKey: storeKeyFor(store.root, session, policy.values),
-      policy: policy.values,
+      ...live,
+      storeKey: storeKeyFor(store.root, session, values),
+      policy: values,
       explicit: policy.explicit,
       rejected: policy.rejected,
     }
@@ -446,13 +448,14 @@ export function registerTools(ctx, { config, store, telemetry }) {
       for (const key of args?.reset ?? []) patch[`reset.${key}`] = true
       const hasPatch = Object.keys(patch).length > 0
       const write = hasPatch ? writePolicy(store.root, patch) : readPolicy(store.root)
+      const saved = hasPatch ? readPolicy(store.root) : write
       return lossless({
         ok: (write.rejected?.length ?? 0) === 0,
         path: policyPathOf(store.root),
         changed: write.changed ?? [],
         rejected: write.rejected ?? [],
-        values: write.values,
-        explicit: write.explicit ?? [],
+        values: valuesForConfig(applyPolicy(config, saved.values, saved.explicit)),
+        explicit: saved.explicit,
         schema: POLICY_SCHEMA,
       })
     },

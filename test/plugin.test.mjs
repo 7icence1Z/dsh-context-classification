@@ -7,6 +7,7 @@ import { test } from 'node:test'
 import { apply, inject, name } from '../index.js'
 import { lossless } from '../src/tools.js'
 import { resolveConfig } from '../src/config.js'
+import { writePolicy } from '../src/policy.js'
 import { isCardText } from '../src/cards.js'
 import { textOf } from '../src/text.js'
 import { FakeSession } from './fake-session.mjs'
@@ -68,6 +69,60 @@ test('plugin: a pre-step pass elides oversized output, then continues the waterf
   assert.equal(ctx.logs$.some(([level]) => level === 'info'), true)
   const cardSeq = session.nodes.at(-1)
   assert.ok(isCardText(textOf(session.deriveEventMessage(session.eventAt(cardSeq)).content)))
+})
+
+test('plugin: saved policy changes affect the next real pre-step without reloading', async t => {
+  const { root } = withStore(t, {})
+  const ctx = fakeContext()
+  apply(ctx, { storeDir: root, thresholdChars: 2048, headChars: 100, tailChars: 50,
+    keepRecentResults: 0, maxCardsPerPass: 1, cacheAware: false, l3BudgetShare: 0 })
+  const preStep = ctx.listeners$.get('agent/pre-step')
+  let counter = 0
+  function build(lengths = [6000, 6000]) {
+    const session = new FakeSession(`policy-step-${counter++}`)
+    session.pushUser('run it')
+    lengths.forEach((length, i) => session.pushTool('pwsh', `call-${i}`, `${i}`.repeat(length)))
+    return session
+  }
+  function cardTexts(session) {
+    return session.nodes.map(seq => textOf(session.deriveEventMessage(session.eventAt(seq)).content)).filter(isCardText)
+  }
+  async function run(session) {
+    const result = await preStep({ agent: { session } }, () => 'continued')
+    assert.equal(result, 'continued')
+    assert.equal(ctx.logs$.some(([level]) => level === 'warn'), false)
+    return cardTexts(session)
+  }
+  writePolicy(root, { 'cards.maxPerStep': 0 })
+  const paused = build()
+  assert.equal((await run(paused)).length, 0)
+  writePolicy(root, { 'cards.maxPerStep': 2 })
+  assert.equal((await run(paused)).length, 2, 'same live hook picks up restored limit above installed 1')
+
+  writePolicy(root, { 'cards.thresholdChars': 10000 })
+  const threshold = build([6000])
+  assert.equal((await run(threshold)).length, 0, 'increasing the threshold preserves output')
+  writePolicy(root, { 'cards.thresholdChars': 1024 })
+  assert.equal((await run(threshold)).length, 1, 'lowering threshold rewrites existing output next step')
+
+  writePolicy(root, { 'lanes.keepRecent': 2 })
+  const recent = build()
+  assert.equal((await run(recent)).length, 0)
+  writePolicy(root, { 'lanes.keepRecent': 0 })
+  assert.equal((await run(recent)).length, 2)
+
+  writePolicy(root, { 'lanes.protectedTools': ['pwsh'] })
+  const protectedSession = build([6000])
+  assert.equal((await run(protectedSession)).length, 0)
+  writePolicy(root, { 'lanes.protectedTools': [] })
+  assert.equal((await run(protectedSession)).length, 1, 'empty list removes protection')
+
+  writePolicy(root, { 'cards.maxChars': 1600 })
+  const largerCard = (await run(build([6000])))[0]
+  assert.ok(largerCard.length > 1400, 'saved excerpts exceed the installed 150-character default')
+  writePolicy(root, { 'cards.maxChars': 200 })
+  const smallerCard = (await run(build([6000])))[0]
+  assert.ok(smallerCard.length < largerCard.length - 1000)
 })
 
 test('plugin: a failing rewrite keeps the turn alive and reports a warning', async (t) => {

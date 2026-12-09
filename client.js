@@ -1,263 +1,572 @@
-// dsh-context-classification — the composer pill, its panel, and the settings page.
-//
-// A button under the input box that says how much of the window the index is
-// holding. Clicking it opens a small panel with the lane split, one row per card,
-// and the policy in force. The same data answers `/context --json` in the chat,
-// so the panel and the command can never disagree.
-//
-// The panel is a portal on document.body: the composer dock clips its children,
-// so a panel positioned inside it is invisible and the button looks dead. It
-// closes on Escape and on a click outside, like the usage pill it sits next to.
-//
-// The settings page edits policy one key at a time through the same command
-// bridge (`/context set <key> <value>`), because the policy file is the live
-// operating shape and a form that wrote somewhere else would be a second truth.
-//
-// Lazy factory: nothing here touches the client context until apply runs, and no
-// component renders anything it cannot back with data.
+// dsh-context-classification: composer statistics and quiet global settings.
+// Composer statistics and settings use quiet Remote reads; neither writes commands.
 window.__ModuleLoader__.load({
   id: 'dsh-context-classification',
   factory: function (require) {
     var React = require('react')
-    // `react-dom` is a baseline module for the shipped chat UI, but a third-party
-    // bundle is not guaranteed to see it. Without it the panel renders inline,
-    // where the composer can clip it — a degraded panel beats no pill at all.
     var ReactDOM = null
     try {
       ReactDOM = require('react-dom')
     } catch {
       ReactDOM = null
     }
+    var primitives = null
+    try {
+      primitives = require('@deepseek-ai/dsh-client-ui-primitives')
+    } catch {
+      primitives = null
+    }
     var h = React.createElement
 
     var DOCK = 'conversation.composer.dock'
     var SECTION = 'settings.section'
+    var SECTION_ICON = 'settings.section.icon'
     var NS = 'dsh-context-classification'
     var SECTION_ID = 'dsh-context-classification'
+    var STYLE_ID = 'dsh-context-classification-style'
 
-    var C = {
-      text: 'var(--dsh-text-primary, #c9d1d9)',
-      dim: 'var(--dsh-text-secondary, #8b949e)',
-      faint: 'var(--dsh-text-tertiary, #6e7681)',
-      line: 'var(--dsh-border, #30363d)',
-      bg: 'var(--dsh-bg-elevated, #161b22)',
-      accent: 'var(--dsh-accent, #58a6ff)',
-      good: '#3fb950',
-      bad: '#f85149',
+    // Policy shape, mirrors the Host's policy.js defaults. Used to render the
+    // page before the Host has answered, and to know which control each row is.
+    var DEFAULTS = {
+      'cards.maxPerStep': 6,
+      'cards.maxPerSession': 0,
+      'cards.maxChars': 1200,
+      'cards.thresholdChars': 4096,
+      'lanes.budgetShare': 40,
+      'lanes.keepRecent': 2,
+      'lanes.protectedTools': [],
+      'l1.anchors': true,
+      'l1.anchorMaxIds': 12,
+      'subagents.allowCards': true,
+      'subagents.allowRecall': true,
+      'sharing.scope': 'none',
+      'recall.budgetChars': 20000,
+      'lanes.cacheAware': true,
+      'lanes.cacheFactor': 3,
+    }
+    var GROUPS = ['cards', 'lanes', 'l1', 'subagents', 'sharing', 'recall']
+
+    // [中文名, English name, 中文说明, English note]
+    // Declarative noun phrases, the way the app names a setting: what the value
+    // *is*, not what to do with it.
+    var LABELS = {
+      "cards.maxPerStep": [
+        "每次请求的卡片上限",
+        "Cards per request",
+        "一次请求最多生成的卡片数；0 表示不生成新卡片。",
+        "Maximum new cards per request; 0 disables new cards."
+      ],
+      "cards.maxPerSession": [
+        "每个会话的卡片上限",
+        "Cards per session",
+        "限制每个会话生成的卡片总数；0 表示不限。",
+        "Maximum cards created per session; 0 means unlimited."
+      ],
+      "cards.maxChars": [
+        "卡片片段长度上限",
+        "Card excerpt limit",
+        "卡片头尾片段的字符数上限，另有索引文字；短输出会自动减少片段。",
+        "Maximum characters in head and tail excerpts, excluding index text; shorter results use smaller excerpts."
+      ],
+      "cards.thresholdChars": [
+        "输出长度阈值",
+        "Output length threshold",
+        "单次工具输出超过此字符数时可建卡；仍受最近结果保留等规则限制，仅影响后续模型请求。",
+        "Character threshold per tool result, subject to recent-result protection and other rules. Changes affect subsequent model requests."
+      ],
+      "lanes.budgetShare": [
+        "工具输出预算占比",
+        "Tool output budget",
+        "工具输出的目标占比（%）；0 表示仅按长度阈值处理。",
+        "Target share for tool output (%); 0 uses the length threshold only."
+      ],
+      "lanes.keepRecent": [
+        "保留最近的工具结果",
+        "Keep recent tool results",
+        "最近的这些结果保留原文，不替换为卡片。",
+        "Keep this many recent results in full."
+      ],
+      "lanes.protectedTools": [
+        "保留原文的工具",
+        "Protected tools",
+        "这些工具的输出始终保留原文。请填写 JSON 字符串数组，例如 [\"read\"]。",
+        "Keep output from these tools in full. Use a JSON array of strings, such as [\"read\"]."
+      ],
+      "l1.anchors": [
+        "保留引用位置",
+        "Reference anchors",
+        "保留用户消息及摘要中引用的消息位置。",
+        "Preserve locations of messages referenced by user messages and summaries."
+      ],
+      "l1.anchorMaxIds": [
+        "引用位置数量上限",
+        "Reference anchor limit",
+        "每条用户消息或摘要最多保留的引用位置数。",
+        "Maximum reference locations kept per user message or summary."
+      ],
+      "subagents.allowCards": [
+        "允许子代理生成卡片",
+        "Allow subagent cards",
+        "允许子代理将超长工具输出替换为卡片。",
+        "Allow subagents to replace long tool output with cards."
+      ],
+      "subagents.allowRecall": [
+        "允许子代理读取原文",
+        "Allow subagent recall",
+        "允许子代理通过 context_recall 读取已保存的原文。",
+        "Allow subagents to read saved originals with context_recall."
+      ],
+      "sharing.scope": [
+        "原文共享范围",
+        "Original sharing",
+        "选择卡片原文仅在当前会话可读，或与同一代理树中的会话共享。",
+        "Keep originals within each session or share them across its agent tree."
+      ],
+      "recall.budgetChars": [
+        "单次原文读取上限",
+        "Recall character limit",
+        "每次 context_recall 最多返回的字符数。",
+        "Maximum characters returned by each context_recall call."
+      ],
+      "lanes.cacheAware": [
+        "考虑缓存成本",
+        "Account for cache cost",
+        "缓存失效成本过高时，暂缓替换较早的工具输出。",
+        "Defer replacements when invalidating the cached prefix would cost too much."
+      ],
+      "lanes.cacheFactor": [
+        "缓存成本容忍倍数",
+        "Cache cost tolerance",
+        "数值越大，越允许替换较早的工具输出。",
+        "Higher values allow more replacements of earlier tool output."
+      ]
+    }
+    var GROUP_LABELS = {
+      cards: ['索引卡片', 'Index cards'],
+      lanes: ['上下文预算', 'Context budget'],
+      l1: ['引用保留', 'Reference anchors'],
+      subagents: ['子代理', 'Subagents'],
+      sharing: ['原文共享', 'Original sharing'],
+      recall: ['原文读取', 'Recall'],
     }
 
-    var GROUP_ORDER = ['cards', 'lanes', 'l1', 'subagents', 'sharing', 'recall']
-
-    function pct(part, total) {
-      return total === 0 ? 0 : (part / total) * 100
+    // A knob's control: booleans and enums are choices, never free text.
+    function controlOf(key, value) {
+      if (typeof DEFAULTS[key] === 'boolean' || typeof value === 'boolean') return 'boolean'
+      if (key === 'sharing.scope') return 'enum'
+      if (Array.isArray(DEFAULTS[key]) || Array.isArray(value)) return 'array'
+      return 'number'
     }
 
-    function num(value) {
-      return Number(value || 0).toLocaleString('en-US')
+    var STRINGS = {
+      en: {
+        'section.title': 'Context',
+        'section.intro': 'Manage tool output, saved originals, and context budgets. Saved changes apply to all conversations on subsequent requests.',
+        'pill.title': 'Context usage: lanes, index cards, settings',
+        'panel.title': 'Context composition',
+        'panel.lanes': 'Context categories',
+        'panel.kinds': 'Notice types',
+        'panel.cards': 'Index cards',
+        'panel.cardScope': 'Cards in the current model context. Up to 60 stored index entries are listed below.',
+        'panel.empty': 'No cards in the current model context.',
+        'panel.noDetails': 'Cards are present, but index details are unavailable.',
+        'panel.close': 'Close',
+        'panel.tokens': 'current model context',
+        'settings.set': 'Save',
+        'settings.reset': 'Reset',
+        'settings.default': 'default',
+        'settings.changed': 'Customized',
+        'settings.reload': 'Reload',
+        'settings.off': 'Off',
+        'settings.on': 'On',
+        'settings.scopeNone': 'Current session',
+        'settings.scopeFamily': 'Conversation and subagents',
+        'settings.failed': 'The context data could not be read',
+        'settings.readFailed': 'Read failed',
+        'settings.invalidNumber': 'Enter a valid non-negative whole number.',
+        'settings.invalidArray': 'Enter a valid JSON array of strings.',
+        'settings.saving': 'Saving…',
+        'settings.unsaved': 'Unsaved changes',
+        'settings.writeFailed': 'Could not save this setting',
+        'settings.empty': 'The host returned no result for this request',
+        'common.loading': 'Loading',
+        'common.nodes': 'nodes',
+      },
+      zh: {
+        'section.title': '上下文管理',
+        'section.intro': '管理工具输出、原文保留和上下文预算。保存后，所有会话的后续请求都会使用新设置。',
+        'pill.title': '上下文占用：分层构成、索引卡片与设置',
+        'panel.title': '上下文构成',
+        'panel.lanes': '内容分类',
+        'panel.kinds': '通知类型',
+        'panel.cards': '索引卡片',
+        'panel.cardScope': '数量来自当前模型上下文；下方最多显示 60 条已存索引明细。',
+        'panel.empty': '当前模型上下文中暂无卡片。',
+        'panel.noDetails': '当前上下文已有卡片，但暂无索引明细。',
+        'panel.close': '关闭',
+        'panel.tokens': '当前模型上下文',
+        'settings.set': '保存',
+        'settings.reset': '恢复默认',
+        'settings.default': '默认值',
+        'settings.changed': '已自定义',
+        'settings.reload': '重新加载',
+        'settings.off': '关闭',
+        'settings.on': '开启',
+        'settings.scopeNone': '仅限本会话',
+        'settings.scopeFamily': '会话与子代理',
+        'settings.failed': '上下文数据读取失败',
+        'settings.readFailed': '读取失败',
+        'settings.invalidNumber': '请输入有效的非负整数。',
+        'settings.invalidArray': '请输入有效的 JSON 字符串数组。',
+        'settings.saving': '正在保存…',
+        'settings.unsaved': '有尚未保存的更改',
+        'settings.writeFailed': '无法保存此设置',
+        'settings.empty': '宿主未返回本次请求的结果',
+        'common.loading': '读取中',
+        'common.nodes': '个节点',
+      },
     }
+    // ── styles ────────────────────────────────────────────────────────────
+    // Pill and panel metrics are the shipped ones (dsh-client-ui-chat
+    // StatsPills.module.css / stat-dialog.module.css): the control has to sit in
+    // the composer toolbar's rhythm, not next to it.
+    var CSS = [
+      '.cc-anchor{display:inline-flex;min-width:0;align-items:center;',
+      'font-size:calc(var(--dsh-content-font-size-secondary,13px) - 1px);',
+      'line-height:calc(20px + var(--dsh-content-font-delta-secondary,0px))}',
+      '.cc-pill{display:inline-flex;align-items:center;gap:6px;box-sizing:border-box;max-width:100%;',
+      'padding:1px 8px;border:none;border-radius:var(--dsw-radius-sm);background:transparent;',
+      'color:var(--dsw-alias-label-tertiary);font:inherit;font-variant-numeric:tabular-nums;',
+      'line-height:inherit;white-space:nowrap;cursor:pointer;',
+      'transition:background-color .12s ease,color .12s ease}',
+      '.cc-pill svg{width:14px;height:14px;flex:none}',
+      '.cc-pill:hover,.cc-pill[aria-expanded="true"]{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}',
+      '.cc-pill:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}',
+      '.cc-label{min-width:0;overflow:hidden;text-overflow:ellipsis}',
+      '.cc-panel{position:fixed;z-index:1100;box-sizing:border-box;width:max-content;',
+      'min-width:min(320px,calc(100vw - 24px));max-width:min(440px,calc(100vw - 24px));',
+      'padding:14px 16px;border:0;border-radius:var(--dsw-radius-lg);background:var(--dsw-specific-menu);',
+      'backdrop-filter:var(--dsw-menu-backdrop-filter);box-shadow:var(--dsw-elevation-prominent);',
+      'font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary);cursor:default;',
+      'max-height:min(70vh,calc(100dvh - 72px));overflow-y:auto;overscroll-behavior:contain;text-align:left}',
+      '.cc-page,.cc-panel{color-scheme:light}',
+      'body[data-ds-dark-theme] .cc-page,body[data-ds-dark-theme] .cc-panel{color-scheme:dark}',
+      '.cc-page{font-size:12px;line-height:18px}',
+      '.cc-head{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:8px;',
+      'color:var(--dsw-alias-label-primary);font-weight:500}',
+      '.cc-head-sub{color:var(--dsw-alias-label-tertiary);font-weight:400;font-size:11px}',
+      '.cc-rule{margin:8px 0;border-top:.5px solid var(--dsw-alias-border-l2)}',
+      '.cc-rows{display:grid;grid-template-columns:minmax(84px,auto) minmax(0,1fr) auto;gap:4px 12px;align-items:center}',
+      '.cc-dim{color:var(--dsw-alias-label-tertiary)}',
+      '.cc-num{font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right;color:var(--dsw-alias-label-primary)}',
+      '.cc-bar{display:block;height:5px;border-radius:999px;background:var(--dsw-alias-border-l2);overflow:hidden}',
+      '.cc-bar>span{display:block;height:100%;border-radius:999px;background:var(--dsw-alias-brand-primary)}',
+      '.cc-mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px}',
+      '.cc-error{color:var(--dsw-alias-state-error-primary)}',
+      '.cc-note{color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:16px}',
+      '.cc-btn{border:none;background:transparent;color:var(--dsw-alias-label-tertiary);font:inherit;font-size:12px;cursor:pointer;padding:0}',
+      '.cc-btn:hover{color:var(--dsw-alias-label-primary)}',
+      '.cc-btn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px;border-radius:var(--dsw-radius-sm)}',
+      '.cc-btn[disabled]{opacity:.5;cursor:default}',
+      '.cc-actions{display:flex;gap:12px;align-items:center}',
+      '.cc-group{margin-top:16px;margin-bottom:2px;color:var(--dsw-alias-label-primary);font-weight:500}',
+      ".cc-page{font-size:14px;line-height:22px;color:var(--dsw-alias-label-primary)}",
+      ".cc-page .cc-head{font-size:16px;font-weight:500;margin-bottom:16px}",
+      ".cc-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(112px,240px) auto;gap:12px;align-items:center;padding:16px 0;border-bottom:.5px solid var(--dsw-alias-border-l2)}",
+      ".cc-row>div:first-child{min-width:0;padding-right:24px}",
+      ".cc-row-name{color:var(--dsw-alias-label-primary);font-size:14px;font-weight:400;line-height:22px;overflow-wrap:anywhere}",
+      ".cc-row-note{margin-top:4px;color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px;overflow-wrap:anywhere}",
+      ".cc-input{width:100%;min-width:0;height:36px;box-sizing:border-box;border-radius:var(--dsw-radius-md);border:.5px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-label-primary);font:inherit;font-size:14px;line-height:22px;padding:0 12px;font-variant-numeric:tabular-nums}",
+      ".cc-input:focus-visible,.cc-select-trigger:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}",
+      ".cc-input[aria-invalid=\"true\"]{border-color:var(--dsw-alias-state-error-primary)}",
+      ".cc-input[disabled],.cc-select-trigger[disabled]{opacity:.5;cursor:default}",
+      ".cc-select-trigger{display:inline-flex;align-items:center;justify-content:space-between;gap:12px;max-width:100%;height:36px;box-sizing:border-box;padding:0 14px;border:0;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-label-primary);font:inherit;font-size:14px;line-height:22px;cursor:pointer;text-align:left;color-scheme:inherit}",
+      ".cc-select-trigger svg{flex:none;width:16px;height:16px}",
+      "@media(hover:hover){.cc-select-trigger:not(:disabled):hover,.cc-page .cc-btn:not(:disabled):hover{background:var(--dsw-alias-interactive-bg-hover)}}",
+      ".cc-row-error{margin-top:4px;color:var(--dsw-alias-state-error-primary);font-size:12px;line-height:18px;overflow-wrap:anywhere}",
+      ".cc-draft-status{color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px}",
+      ".cc-draft-status:empty{display:none}",
+      ".cc-chip{display:inline-block;margin-left:8px;font-size:11px;font-weight:400;color:var(--dsw-alias-label-tertiary)}",
+      ".cc-section{margin-top:24px}",
+      ".cc-section-title{margin-bottom:4px;color:var(--dsw-alias-label-secondary);font-size:12px;font-weight:500;line-height:18px}",
+      ".cc-page .cc-actions{gap:4px;flex-wrap:wrap;justify-content:flex-end}",
+      ".cc-page .cc-btn{min-height:32px;padding:4px 8px;border-radius:var(--dsw-radius-md)}",
+      "@media(max-width:640px){.cc-row{grid-template-columns:minmax(0,1fr) auto;gap:8px}.cc-row>div:first-child{grid-column:1/-1;padding-right:0}.cc-row>.cc-input,.cc-row>.cc-select-trigger{max-width:240px}.cc-page .cc-actions{justify-content:flex-end}.cc-panel{max-width:calc(100vw - 24px);max-height:calc(100dvh - 24px);overflow:auto}}",
+      "@media(pointer:coarse){.cc-input{font-size:16px}}",
+      "@media(prefers-reduced-motion:reduce){.cc-pill,.cc-btn,.cc-input{transition:none}}",
+      '.cc-page{container-type:inline-size}',
+      '.cc-settings-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:24px}',
+      '.cc-settings-grid .cc-row{grid-template-columns:minmax(0,1fr) auto;gap:6px 10px;padding:10px 0;align-items:center}',
+      '.cc-settings-grid .cc-row>div:first-child{grid-column:1/-1;padding-right:0}',
+      '.cc-settings-grid .cc-row-note{margin-top:2px}',
+      '.cc-settings-grid .cc-row>.cc-input{max-width:160px;height:32px}',
+      '.cc-settings-grid .cc-select-trigger{height:32px;min-width:112px;padding:0 10px;font-size:13px}',
+      '.cc-settings-grid .cc-row-wide{grid-column:1/-1}',
+      '.cc-settings-grid .cc-row-wide>.cc-input{max-width:none}',
+      '.cc-page .cc-section{margin-top:16px}',
+      '@container(max-width:559px){.cc-settings-grid{grid-template-columns:minmax(0,1fr)}.cc-settings-grid .cc-row{grid-template-columns:minmax(0,1fr) auto auto}.cc-settings-grid .cc-row>div:first-child{grid-column:auto}.cc-settings-grid .cc-row-wide{grid-template-columns:minmax(0,1fr) auto}.cc-settings-grid .cc-row-wide>div:first-child{grid-column:1/-1}}',
+      '@container(max-width:399px){.cc-settings-grid .cc-row{grid-template-columns:minmax(0,1fr) auto}.cc-settings-grid .cc-row>div:first-child{grid-column:1/-1}}',
+    ].join('')
 
-    function mono(size) {
-      return { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: size || '12px' }
-    }
-
-    function keysOf(policy) {
-      return Object.keys(policy || {}).filter(function (key) {
-        return typeof policy[key] !== 'function' && key.indexOf('storeKey') !== 0
-      })
-    }
-
-    function groupOf(key) {
-      return String(key).split('.')[0]
-    }
-
-    /** One `/context ...` call. Rejects with a readable message. */
-    function callContext(ctx, sessionId, line) {
-      var remote = ctx.get('remote')
-      var commands = remote && remote.commands
-      if (!commands || typeof commands.execute !== 'function') {
-        return Promise.reject(new Error('this session has no command channel'))
-      }
-      if (!sessionId) return Promise.reject(new Error('no session id'))
-      return Promise.resolve(commands.execute(sessionId, line, [])).then(function (result) {
-        if (!result || !result.ok) {
-          throw new Error((result && result.error && result.error.message) || 'command failed')
-        }
-        var text = (result.value && result.value.text) || ''
-        var start = text.indexOf('{')
-        if (start < 0) throw new Error(text || 'empty reply')
-        return JSON.parse(text.slice(start))
-      })
-    }
-
-    /** The session the settings page should talk to: the most recent active one. */
-    function activeSessionId(ctx) {
+    function ensureStyles() {
       try {
-        var sessions = ctx.get('sessions')
-        var list = sessions && sessions.list && sessions.list.getSnapshot()
-        if (!Array.isArray(list)) return null
-        var active = list.filter(function (entry) {
-          return entry && (entry.active === true || entry.isActive === true)
-        })[0]
-        var pick = active || list[0]
-        return pick ? (pick.id || pick.sessionId || null) : null
+        if (typeof document === 'undefined') return
+        if (document.getElementById(STYLE_ID)) return
+        var node = document.createElement('style')
+        node.id = STYLE_ID
+        node.textContent = CSS
+        ;(document.head || document.body).appendChild(node)
+      } catch {
+        // A style tag is an optimisation; the class names are inert without it.
+      }
+    }
+
+    // ── services, language ────────────────────────────────────────────────
+
+    function softGet(ctx, name) {
+      try {
+        return ctx.get(name)
       } catch {
         return null
       }
     }
 
+    function translator(ctx) {
+      var service = softGet(ctx, 'locale')
+      var bind = service && typeof service.bind === 'function' ? service.bind(NS) : null
+      var lang = languageOf()
+      return function t(key) {
+        if (bind) {
+          try {
+            var value = bind(key)
+            if (typeof value === 'string' && value !== '' && value !== key) return value
+          } catch {
+            // A namespace that was never registered falls through.
+          }
+        }
+        var table = STRINGS[lang] || STRINGS.en
+        return table[key] || STRINGS.en[key] || key
+      }
+    }
+
+    function languageOf() {
+      try {
+        var nav = typeof navigator !== 'undefined' ? String(navigator.language || '') : ''
+        return /^zh/i.test(nav) ? 'zh' : 'en'
+      } catch {
+        return 'en'
+      }
+    }
+
+    // ── model context statistics ─────────────────────────────────────────
+
+    /** Authoritative model-surface statistics, never inferred from chat text. */
+    function statsFromHost(snapshot, lang) {
+      if (!snapshot || typeof snapshot.cardNodes !== 'number') throw new Error('Invalid session statistics')
+      var labels = {
+        'tool-output': ['工具输出', 'Tool output'],
+        'tool-call-args': ['工具调用参数', 'Tool arguments'],
+        user: ['用户消息', 'User messages'],
+        summary: ['摘要与上下文', 'Summaries and context'],
+        system: ['系统提示', 'System prompt'],
+        assistant: ['助手正文', 'Assistant text'],
+        thinking: ['推理内容', 'Reasoning'],
+        cards: ['索引卡片', 'Index cards'],
+        images: ['图片', 'Images'],
+        other: ['其他内容', 'Other'],
+      }
+      var total = snapshot.totalChars || 0
+      return {
+        nodes: snapshot.nodes,
+        totalChars: total,
+        totalTokens: snapshot.totalTokens,
+        cardCount: snapshot.cardNodes,
+        cards: snapshot.cards || [],
+        lanes: (snapshot.lanes || []).filter(function (lane) { return lane.chars > 0 }).map(function (lane) {
+          var label = labels[lane.key]
+          return { key: lane.key, label: label ? label[lang === 'zh' ? 0 : 1] : lane.label,
+            nodes: lane.nodes, chars: lane.chars, share: total > 0 ? lane.chars / total * 100 : 0 }
+        }),
+        kinds: (snapshot.summaryKinds || []).map(function (kind) {
+          return { kind: kind.kind, nodes: kind.nodes, chars: kind.chars }
+        }),
+      }
+    }
+
+    var numberFormat = new Intl.NumberFormat()
+    function num(value) { return numberFormat.format(Number(value || 0)) }
+    function share(part, total) { return total === 0 ? 0 : part / total * 100 }
+    function percent(part, total) {
+      var value = share(part, total)
+      return value.toFixed(value < 10 ? 1 : 0) + '%'
+    }
+    function keysOf(object) {
+      return Object.keys(object || {}).filter(function (key) { return typeof object[key] !== 'function' })
+    }
+    function groupOf(key) { return String(key).split('.')[0] }
+    function icon(name) {
+      var glyph = primitives && primitives[name]
+      return typeof glyph === 'function' || (glyph && typeof glyph === 'object') ? glyph : null
+    }
+
     // ── the pill ──────────────────────────────────────────────────────────
 
     function Pill(props) {
-      var snap = props.snapshot
+      var snapshot = props.snapshot
       var label = 'context'
-      if (snap) {
+      if (snapshot && snapshot.nodes > 0) {
         var cardChars = 0
-        snap.lanes.forEach(function (lane) {
-          if (lane.key === 'cards') cardChars += lane.chars
+        ;(snapshot.lanes || []).forEach(function (lane) {
+          if (lane.key === 'cards') cardChars = lane.chars
         })
-        label = snap.cards.length + ' cards · ' + pct(cardChars, snap.totalChars).toFixed(0) + '%'
+        label = snapshot.cardCount + ' · ' + percent(cardChars, snapshot.totalChars)
       }
+      var glyph = icon('IconDatabaseOutlineRegular')
       return h('button', {
         ref: props.buttonRef,
         type: 'button',
+        className: 'cc-pill',
         onClick: props.onToggle,
-        title: 'context-classification — lanes, cards, policy',
+        title: props.t('pill.title'),
         'aria-haspopup': 'dialog',
         'aria-expanded': props.open ? 'true' : 'false',
-        style: {
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: '6px',
-          height: '24px',
-          padding: '0 9px',
-          borderRadius: '999px',
-          border: '1px solid ' + (props.open ? C.accent : C.line),
-          background: props.open ? 'rgba(88,166,255,.12)' : 'transparent',
-          color: props.open ? C.accent : C.dim,
-          font: '12px/1 ui-sans-serif, system-ui, sans-serif',
-          cursor: 'pointer',
-          pointerEvents: 'auto',
-        },
-      }, h('span', { 'aria-hidden': 'true', style: { fontSize: '13px' } }, '▤'), h('span', null, label))
+      },
+      glyph ? h(glyph, { 'aria-hidden': 'true' }) : h('span', { 'aria-hidden': 'true' }, '▤'),
+      h('span', { className: 'cc-label' }, label))
     }
 
-    function LaneRows(props) {
-      var snap = props.snapshot
-      return h('table', { style: { width: '100%', borderCollapse: 'collapse', fontSize: '12px' } },
-        h('tbody', null, snap.lanes.filter(function (lane) {
-          return lane.chars > 0
-        }).map(function (lane) {
-          var share = pct(lane.chars, snap.totalChars)
-          return h('tr', { key: lane.key },
-            h('td', { style: { padding: '3px 0', color: C.dim, whiteSpace: 'nowrap' } }, lane.label),
-            h('td', { style: { padding: '3px 8px', width: '42%' } },
-              h('span', { style: { display: 'block', height: '6px', background: '#21262d', borderRadius: '999px', overflow: 'hidden' } },
-                h('span', { style: { display: 'block', height: '100%', width: share.toFixed(1) + '%', background: C.accent } }))),
-            h('td', { style: { padding: '3px 0', textAlign: 'right', color: C.text, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' } },
-              share.toFixed(1) + '%  ' + num(lane.chars) + 'c'))
-        })))
+    function LaneTable(props) {
+      var snapshot = props.snapshot
+      return h('div', { className: 'cc-rows' }, (snapshot.lanes || []).map(function (lane) {
+        return h(React.Fragment, { key: lane.key },
+          h('span', { className: 'cc-dim' }, lane.label),
+          h('span', { className: 'cc-bar' },
+            h('span', { style: { width: share(lane.chars, snapshot.totalChars).toFixed(1) + '%' } })),
+          h('span', { className: 'cc-num' }, percent(lane.chars, snapshot.totalChars) + ' · ' + num(lane.chars)))
+      }))
     }
 
-    function CardRows(props) {
-      var cards = props.cards
-      if (cards.length === 0) {
-        return h('div', { style: { color: C.faint, fontSize: '12px', padding: '4px 0' } }, 'no cards yet')
-      }
-      return h('table', { style: { width: '100%', borderCollapse: 'collapse', fontSize: '12px' } },
-        h('tbody', null, cards.map(function (card) {
-          var saved = Math.max(0, card.chars - card.cardChars)
-          return h('tr', { key: card.id },
-            h('td', { style: Object.assign({ padding: '2px 0', color: C.faint }, mono()) }, card.id),
-            h('td', { style: { padding: '2px 8px', color: C.dim } }, card.tool || 'user'),
-            h('td', { style: { padding: '2px 0', textAlign: 'right', color: C.text, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' } },
-              num(card.chars) + 'c → ' + (card.cardChars === 0 ? '—' : num(card.cardChars) + 'c')),
-            h('td', { style: { padding: '2px 0 2px 8px', textAlign: 'right', color: saved > 0 ? C.good : C.faint, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' } },
-              saved > 0 ? '−' + num(saved) : ''))
-        })))
+    function CardTable(props) {
+      var cards = props.cards || []
+      if (cards.length === 0) return h('div', { className: 'cc-note' }, props.t(props.count > 0 ? 'panel.noDetails' : 'panel.empty'))
+      return h('div', { className: 'cc-rows' }, cards.slice().map(function (card) {
+        var saved = Math.max(0, (card.chars || 0) - (card.cardChars || 0))
+        return h(React.Fragment, { key: card.id },
+          h('span', { className: 'cc-mono cc-dim' }, card.id),
+          h('span', { className: 'cc-mono cc-dim' }, card.tool || 'tool'),
+          h('span', { className: 'cc-num' }, num(card.chars) + ' → ' + num(card.cardChars) + (saved > 0 ? '  −' + num(saved) : '')))
+      }))
     }
 
     function KindRows(props) {
       var kinds = props.kinds || []
       if (kinds.length === 0) return null
-      return h('div', { style: { color: C.faint, fontSize: '11px', lineHeight: 1.6 } },
-        kinds.map(function (entry) {
-          return h('div', { key: entry.kind }, entry.kind + ': ' + entry.nodes + ' nodes, ' + num(entry.chars) + ' chars')
-        }))
+      return h('div', { className: 'cc-note' }, kinds.map(function (entry) {
+        return h('div', { key: entry.kind }, entry.kind + ' · ' + entry.nodes + ' · ' + num(entry.chars))
+      }))
     }
 
-    function section(title, child) {
-      return h('div', { style: { marginTop: '10px' } },
-        h('div', { style: { color: C.faint, fontSize: '10px', letterSpacing: '.06em', textTransform: 'uppercase', marginBottom: '4px' } }, title),
+    function block(title, child) {
+      return h('div', { className: 'cc-section' },
+        h('div', { className: 'cc-section-title' }, title),
         child)
     }
 
-    function Panel(props) {
-      var snap = props.snapshot
-      if (!snap) {
-        return h('div', { style: { padding: '10px 12px', color: props.error ? C.bad : C.dim, fontSize: '12px' } },
-          props.error || 'reading the index…')
+    function PanelBody(props) {
+      var snapshot = props.snapshot
+      var t = props.t
+      if (props.error) return h('div', { className: 'cc-error', role: 'alert' }, t('settings.readFailed') + ': ' + props.error)
+      if (!snapshot) {
+        return h('div', { className: 'cc-note', role: 'status' }, t('common.loading'))
       }
-      return h('div', { style: { padding: '10px 12px' } },
-        h('div', { style: { display: 'flex', gap: '16px', color: C.text, fontSize: '12px' } },
-          h('span', null, num(snap.nodes) + ' nodes'),
-          h('span', null, '~' + num(snap.totalTokens) + ' tok'),
-          h('span', null, num(snap.stored.count) + ' originals'),
-          h('span', { style: Object.assign({ color: C.faint }, mono('11px')) }, String(snap.storeKey).slice(0, 18))),
-        section('lanes', h(LaneRows, { snapshot: snap })),
-        section('summary lane by source kind', h(KindRows, { kinds: snap.summaryKinds })),
-        section('index cards (' + snap.cards.length + ')', h(CardRows, { cards: snap.cards })),
-        section('policy', h('div', { style: { color: C.faint, fontSize: '11px', lineHeight: 1.7 } },
-          keysOf(snap.policy).filter(function (key) {
-            return GROUP_ORDER.indexOf(groupOf(key)) >= 0
-          }).map(function (key) {
-            var isSet = snap.explicit.indexOf(key) >= 0
-            return h('div', { key: key },
-              h('span', { style: Object.assign({ color: isSet ? C.accent : C.dim }, mono('11px')) }, key),
-              ' = ' + JSON.stringify(snap.policy[key] === undefined ? null : snap.policy[key]) + (isSet ? '' : '  (default)'))
-          }))),
-        h('div', { style: { marginTop: '10px', color: C.faint, fontSize: '10px' } },
-          snap.storeRoot + ' · edit in Settings → Context classification'))
+      return h('div', null,
+        h('div', { className: 'cc-rows' },
+          h('span', { className: 'cc-dim' }, num(snapshot.nodes) + (props.lang === 'zh' ? ' 个节点' : ' nodes')),
+          h('span', { className: 'cc-dim' }, num(snapshot.totalChars) + ' chars'),
+          h('span', { className: 'cc-dim' }, '~' + num(snapshot.totalTokens) + ' tok')),
+        block(t('panel.lanes'), h(LaneTable, { snapshot: snapshot })),
+        (snapshot.kinds || []).length > 0 ? block(t('panel.kinds'), h(KindRows, { kinds: snapshot.kinds })) : null,
+        block(t('panel.cards') + ' · ' + snapshot.cardCount, h('div', null,
+          h('div', { className: 'cc-note' }, t('panel.cardScope')),
+          h(CardTable, { cards: snapshot.cards, count: snapshot.cardCount, t: t }))))
     }
 
     function makeDock(ctx) {
       return function Dock(props) {
-        var sessionId = props.sessionId || (props.session && props.session.id)
+        var t = React.useMemo(function () { return translator(ctx) }, [])
+        var sessionId = props.sessionId || null
+        var lang = languageOf()
         var openState = React.useState(false)
         var open = openState[0]
         var setOpen = openState[1]
-        var dataState = React.useState({ snapshot: null, error: '', busy: false })
-        var state = dataState[0]
-        var setState = dataState[1]
         var anchorState = React.useState(null)
         var anchor = anchorState[0]
         var setAnchor = anchorState[1]
         var buttonRef = React.useRef(null)
 
-        var load = React.useCallback(function () {
-          setState(function (prev) {
-            return { snapshot: prev.snapshot, error: '', busy: true }
-          })
-          callContext(ctx, sessionId, '/context --json').then(function (snapshot) {
-            setState({ snapshot: snapshot, error: '', busy: false })
-          }).catch(function (error) {
-            setState({ snapshot: null, error: String(error && error.message ? error.message : error), busy: false })
-          })
-        }, [sessionId])
+        // Chat changes trigger a quiet status refresh; chat text is not the model surface.
+        var chatNodes = null
+        try {
+          chatNodes = props.useChat ? props.useChat(function (snapshot) {
+            return snapshot && snapshot.legacy ? snapshot.legacy.nodes : null
+          }) : null
+        } catch {
+          chatNodes = null
+        }
+        var statusState = React.useState({ sessionId: null, snapshot: null, error: '' })
+        var status = statusState[0]
+        var setStatus = statusState[1]
+        var refreshState = React.useState(0)
+        var refreshCount = refreshState[0]
+        var setRefreshCount = refreshState[1]
+        var lastRead = React.useRef(null)
+        React.useEffect(function () {
+          if (!sessionId) return undefined
+          var active = true
+          var previous = lastRead.current
+          var immediate = !previous || previous.sessionId !== sessionId || (!previous.open && open) || previous.refreshCount !== refreshCount
+          lastRead.current = { sessionId: sessionId, open: open, refreshCount: refreshCount }
+          function read() {
+            setStatus(function (prev) {
+              return { sessionId: sessionId, snapshot: prev.sessionId === sessionId ? prev.snapshot : null, error: '' }
+            })
+            callSettings(ctx, 'status', sessionId).then(function (value) {
+              if (!active) return
+              statsFromHost(value, lang)
+              setStatus({ sessionId: sessionId, snapshot: value, error: '' })
+            }).catch(function (failure) {
+              if (!active) return
+              setStatus({ sessionId: sessionId, snapshot: null, error: String(failure && failure.message ? failure.message : failure) })
+            })
+          }
+          var timer = null
+          if (immediate) read()
+          else timer = setTimeout(read, 200)
+          return function () { active = false; if (timer !== null) clearTimeout(timer) }
+        }, [sessionId, chatNodes, open, refreshCount])
+        var snapshot = status.sessionId === sessionId && status.snapshot ? statsFromHost(status.snapshot, lang) : null
+        var error = status.sessionId === sessionId ? status.error : ''
 
         var toggle = React.useCallback(function () {
           if (open) {
             setOpen(false)
             return
           }
-          var rect = buttonRef.current && buttonRef.current.getBoundingClientRect
-            ? buttonRef.current.getBoundingClientRect()
-            : null
-          if (rect) {
-            setAnchor({ left: Math.max(8, Math.round(rect.left)), bottom: Math.max(8, Math.round(window.innerHeight - rect.top + 8)) })
+          try {
+            var rect = buttonRef.current && buttonRef.current.getBoundingClientRect
+              ? buttonRef.current.getBoundingClientRect()
+              : null
+            setAnchor(rect
+              ? {
+                  left: Math.max(12, Math.round(rect.left)),
+                  bottom: Math.max(12, Math.round(window.innerHeight - rect.top + 8)),
+                }
+              : { left: 16, bottom: 96 })
+          } catch {
+            setAnchor({ left: 16, bottom: 96 })
           }
-          load()
           setOpen(true)
-        }, [open, load])
+        }, [open])
 
         React.useEffect(function () {
           if (!open) return undefined
@@ -265,10 +574,9 @@ window.__ModuleLoader__.load({
             if (event.key === 'Escape') setOpen(false)
           }
           var onDown = function (event) {
-            var node = event.target
             var panel = document.getElementById('cc-panel')
-            if (panel && panel.contains(node)) return
-            if (buttonRef.current && buttonRef.current.contains(node)) return
+            if (panel && panel.contains(event.target)) return
+            if (buttonRef.current && buttonRef.current.contains(event.target)) return
             setOpen(false)
           }
           document.addEventListener('keydown', onKey)
@@ -281,229 +589,500 @@ window.__ModuleLoader__.load({
 
         if (!sessionId) return null
 
-        var pill = h(Pill, { snapshot: state.snapshot, open: open, onToggle: toggle, buttonRef: buttonRef })
-        if (!open || !anchor) return h('div', { style: { display: 'inline-block' } }, pill)
+        var pill = h(Pill, { snapshot: snapshot, open: open, onToggle: toggle, buttonRef: buttonRef, t: t })
+        if (!open || !anchor) return h('div', { className: 'cc-anchor' }, pill)
 
         var panel = h('div', {
           id: 'cc-panel',
           role: 'dialog',
-          'aria-label': 'context classification',
-          style: {
-            position: 'fixed',
-            left: anchor.left + 'px',
-            bottom: anchor.bottom + 'px',
-            width: '430px',
-            maxHeight: '380px',
-            overflowY: 'auto',
-            background: C.bg,
-            border: '1px solid ' + C.line,
-            borderRadius: '10px',
-            boxShadow: '0 10px 30px rgba(0,0,0,.5)',
-            zIndex: 9000,
-            color: C.text,
-          },
+          'aria-label': t('panel.title'),
+          className: 'cc-panel',
+          style: { left: anchor.left + 'px', bottom: anchor.bottom + 'px' },
         },
-        h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 12px', borderBottom: '1px solid ' + C.line } },
-          h('span', { style: { color: C.dim, fontSize: '11px' } }, 'context-classification'),
-          h('span', { style: { display: 'flex', gap: '10px' } },
-            h('button', {
-              type: 'button',
-              onClick: load,
-              style: { background: 'transparent', border: 0, color: C.accent, fontSize: '11px', cursor: 'pointer' },
-            }, state.busy ? 'reading…' : 'refresh'),
-            h('button', {
-              type: 'button',
-              onClick: function () { setOpen(false) },
-              style: { background: 'transparent', border: 0, color: C.faint, fontSize: '11px', cursor: 'pointer' },
-            }, 'close'))),
-        h(Panel, { snapshot: state.snapshot, error: state.error }))
+        h('div', { className: 'cc-head' },
+          h('span', null, t('panel.title')),
+          h('button', { type: 'button', className: 'cc-btn', onClick: function () { setOpen(false) } }, t('panel.close'))),
+        h('div', { className: 'cc-rule' }),
+        h(PanelBody, { snapshot: snapshot, error: error, t: t, lang: lang }),
+        h('button', { type: 'button', className: 'cc-btn', onClick: function () { setRefreshCount(function (value) { return value + 1 }) } }, t('settings.reload')))
 
         if (!ReactDOM || typeof ReactDOM.createPortal !== 'function') {
-          return h('div', { style: { position: 'relative', display: 'inline-block' } },
+          return h('div', { className: 'cc-anchor', style: { position: 'relative' } },
             pill,
-            h('div', { style: { position: 'absolute', bottom: '30px', left: 0 } }, panel))
+            h('div', { style: { position: 'absolute', bottom: '24px', left: 0 } }, panel))
         }
-        return h('div', { style: { display: 'inline-block' } }, pill, ReactDOM.createPortal(panel, document.body))
+        return h('div', { className: 'cc-anchor' }, pill, ReactDOM.createPortal(panel, document.body))
       }
     }
 
-    // ── the settings page ─────────────────────────────────────────────────
+    // Embedded from src/settings-contract.js for the plain-script client loader.
+    function settingsRemoteContribution() {
+      // Keep this factory self-contained: the plain-JS client embeds the same function.
+      function parsePatch(value) {
+        if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+          throw new TypeError('Settings patch must be a flat JSON object')
+        }
+        const patch = {}
+        for (const [key, item] of Object.entries(value)) {
+          if (key === '__proto__' || key === 'prototype' || key === 'constructor') {
+            throw new TypeError('Invalid settings key: ' + key)
+          }
+          if (!(item === null || typeof item === 'boolean' ||
+              (typeof item === 'number' && Number.isFinite(item)) || typeof item === 'string' ||
+              (Array.isArray(item) && item.every(entry => typeof entry === 'string')))) {
+            throw new TypeError('Settings values must be JSON scalars or string arrays')
+          }
+          patch[key] = Array.isArray(item) ? [...item] : item
+        }
+        return patch
+      }
+      const patchCodec = {
+        mode: 'strict',
+        typeSymbol: 'ContextClassificationSettingsPatch',
+        create: () => ({ parse: parsePatch }),
+        jsonSchema: {
+          type: 'object', additionalProperties: { anyOf: [
+            { type: 'null' }, { type: 'boolean' }, { type: 'number' }, { type: 'string' },
+            { type: 'array', items: { type: 'string' } },
+          ] },
+        },
+      }
+      const sessionIdCodec = {
+        mode: 'strict',
+        typeSymbol: 'ContextClassificationSessionId',
+        create: () => ({ parse(value) {
+          if (typeof value !== 'string' || value.trim().length === 0 || value.length > 1024) {
+            throw new TypeError('Session id must be a non-empty string of at most 1024 characters')
+          }
+          return value
+        } }),
+        jsonSchema: { type: 'string', minLength: 1, maxLength: 1024, pattern: '\\S' },
+      }
+      const make = (method, parameters) => ({
+        id: 'dsh-context-classification/settings/' + method,
+        service: 'contextClassificationSettings',
+        namespace: 'contextClassificationSettings',
+        method,
+        invocation: { kind: 'direct' },
+        parameters,
+        result: { mode: 'src-json' },
+      })
+      return {
+        package: 'dsh-context-classification-settings',
+        descriptors: [
+          make('read', []),
+          make('update', [{ name: 'patch', wire: 'patch', source: 'json', codec: patchCodec }]),
+          make('status', [{ name: 'sessionId', wire: 'sessionId', source: 'json', codec: sessionIdCodec }]),
+        ],
+      }
+    }
+
+    var remoteMounts = new WeakMap()
+    function callSettings(ctx, method, argument) {
+      var mounted = remoteMounts.get(ctx)
+      if (!mounted) {
+        mounted = Promise.resolve().then(function () {
+          var remote = softGet(ctx, 'remote')
+          if (!remote || typeof remote.$mount !== 'function') throw new Error('Settings API unavailable. Reload the plugin on the Host.')
+          return remote.$mount(settingsRemoteContribution())
+        })
+        remoteMounts.set(ctx, mounted)
+      }
+      return mounted.then(function () {
+        var service = softGet(ctx, 'remote.contextClassificationSettings')
+        if (!service || typeof service[method] !== 'function') throw new Error('API unavailable. Reload the plugin on the Host.')
+        return method === 'read' ? service.read() : service[method](argument)
+      }).then(unwrapResult)
+    }
+
+    // Settings use a dedicated Remote service and never append conversation commands.
+    function unwrapResult(value) {
+      if (value && typeof value === 'object' && 'ok' in value) {
+        if (value.ok !== true) {
+          var error = value.error
+          throw new Error(error && error.message ? error.message : String(error || 'Request failed'))
+        }
+        return value.value
+      }
+      return value
+    }
+
+    // The DSH Menu owns focus, keyboard navigation, selection marks, and theme styling.
+    function Select(props) {
+      var openState = React.useState(false)
+      var open = openState[0]
+      var setOpen = openState[1]
+      var options = props.options || []
+      var current = options.filter(function (option) { return option.value === props.value })[0]
+      var Menu = primitives && primitives.Menu
+      var Chevron = primitives && primitives.IconChevronDownOutlineRegular
+      if (!Menu) {
+        return h('select', {
+          className: 'cc-select-trigger',
+          value: props.value,
+          disabled: props.disabled,
+          'aria-label': props.label,
+          onChange: function (event) { props.onPick(event.target.value) },
+        }, options.map(function (option) {
+          return h('option', { key: option.value, value: option.value }, option.label)
+        }))
+      }
+      return h(Menu, {
+        open: open && !props.disabled,
+        onClose: function () { setOpen(false) },
+        portal: true,
+        align: 'end',
+        selectedId: props.value,
+        items: options.map(function (option) { return { id: option.value, label: option.label } }),
+        onSelect: function (id) {
+          setOpen(false)
+          if (!props.disabled && id !== props.value) props.onPick(id)
+        },
+        anchor: h('button', {
+          type: 'button',
+          className: 'cc-select-trigger',
+          'aria-haspopup': 'menu',
+          'aria-expanded': open && !props.disabled,
+          'aria-label': props.label,
+          disabled: props.disabled,
+          onClick: function () { setOpen(!open) },
+        }, current ? current.label : String(props.value),
+        Chevron ? h(Chevron, { 'aria-hidden': true }) : h('span', { 'aria-hidden': true }, '⌄')),
+      })
+    }
 
     function PolicyRow(props) {
       var key = props.name
-      var value = JSON.stringify(props.value === undefined ? null : props.value)
-      var draftState = React.useState(value)
+      var control = props.control
+      // Optimistic: the control shows the value the person chose at once, and
+      // reverts only when the write reports a failure.
+      var valueState = React.useState(props.value)
+      var value = valueState[0]
+      var setValue = valueState[1]
+      var draftState = React.useState(String(props.value === undefined ? '' : JSON.stringify(props.value)))
       var draft = draftState[0]
       var setDraft = draftState[1]
       var busyState = React.useState(false)
       var busy = busyState[0]
       var setBusy = busyState[1]
+      var errorState = React.useState('')
+      var error = errorState[0]
+      var setError = errorState[1]
 
-      var apply = function () {
+      React.useEffect(function () {
+        setValue(props.value)
+        setDraft(JSON.stringify(props.value))
+      }, [props.value])
+
+      var run = function (patch, optimistic) {
         setBusy(true)
-        props.onApply('set ' + key + ' ' + draft).then(function () {
+        setError('')
+        if (optimistic !== undefined) setValue(optimistic)
+        Promise.resolve().then(function () { return props.write(patch) }).then(function () {
           setBusy(false)
-        }).catch(function () {
+        }).catch(function (failure) {
           setBusy(false)
-        })
-      }
-      var reset = function () {
-        setBusy(true)
-        props.onApply('reset ' + key).then(function () {
-          setBusy(false)
-        }).catch(function () {
-          setBusy(false)
+          setValue(props.value)
+          setError(String(failure && failure.message ? failure.message : failure))
         })
       }
 
-      return h('div', {
-        style: {
-          display: 'grid',
-          gridTemplateColumns: 'minmax(180px, 1.4fr) minmax(90px, 1fr) auto',
-          gap: '8px',
-          alignItems: 'center',
-          padding: '6px 0',
-          borderTop: '1px solid ' + C.line,
-        },
-      },
-      h('div', null,
-        h('div', { style: Object.assign({ color: props.isSet ? C.accent : C.text }, mono()) }, key),
-        h('div', { style: { color: C.faint, fontSize: '10px' } },
-          'default ' + JSON.stringify(props.fallback) + (props.isSet ? '' : ' · not set'))),
-      h('input', {
-        value: draft,
-        spellCheck: false,
-        disabled: props.disabled || busy,
-        onChange: function (event) { setDraft(event.target.value) },
-        onKeyDown: function (event) { if (event.key === 'Enter') apply() },
-        style: Object.assign({
-          width: '100%',
-          boxSizing: 'border-box',
-          background: '#0d1117',
-          color: C.text,
-          border: '1px solid ' + C.line,
-          borderRadius: '6px',
-          padding: '3px 6px',
-        }, mono('11px')),
-      }),
-      h('div', { style: { display: 'flex', gap: '6px' } },
-        h('button', {
-          type: 'button',
-          onClick: apply,
-          disabled: props.disabled || busy,
-          style: Object.assign({ background: 'rgba(88,166,255,.12)', color: C.accent, border: '1px solid ' + C.line, borderRadius: '6px', padding: '3px 8px', cursor: 'pointer' }, mono('11px')),
-        }, busy ? '…' : 'set'),
-        h('button', {
-          type: 'button',
-          onClick: reset,
-          disabled: props.disabled || busy || !props.isSet,
-          style: Object.assign({ background: 'transparent', color: props.isSet ? C.dim : C.faint, border: '1px solid ' + C.line, borderRadius: '6px', padding: '3px 8px', cursor: props.isSet ? 'pointer' : 'default' }, mono('11px')),
-        }, 'reset')))
-    }
-
-    /** The settings page needs the client context; this binds it once. */
-    function makeSettingsPage(ctx) {
-      return function Settings() {
-        return h(SettingsPageWithContext, { ctx: ctx })
+      var change = function (next, optimistic) {
+        var patch = {}
+        patch[key] = next
+        run(patch, optimistic)
       }
-    }
 
-    function SettingsPageWithContext(props) {
-      var dataState = React.useState({ snapshot: null, error: '', busy: false })
-      var state = dataState[0]
-      var setState = dataState[1]
-      var noticeState = React.useState('')
-      var notice = noticeState[0]
-      var setNotice = noticeState[1]
-      var sessionState = React.useState(activeSessionId(props.ctx))
-      var sessionId = sessionState[0]
-
-      var load = React.useCallback(function () {
-        if (!sessionId) {
-          setState({ snapshot: null, error: 'Open a conversation first: policy is written through the session command channel.', busy: false })
-          return Promise.resolve()
-        }
-        setState(function (prev) { return { snapshot: prev.snapshot, error: '', busy: true } })
-        return callContext(props.ctx, sessionId, '/context --json').then(function (snapshot) {
-          setState({ snapshot: snapshot, error: '', busy: false })
-        }).catch(function (error) {
-          setState({ snapshot: null, error: String(error && error.message ? error.message : error), busy: false })
-        })
-      }, [sessionId])
-
-      React.useEffect(function () { load() }, [load])
-
-      var snap = state.snapshot
-      var policy = snap ? snap.policy : {}
-      var defaults = snap ? snap.defaults || {} : {}
-      var explicit = snap ? snap.explicit || [] : []
-
-      var apply = function (line) {
-        return callContext(props.ctx, sessionId, '/context ' + line).then(function (result) {
-          var rejected = result && result.rejected
-          if (Array.isArray(rejected) && rejected.length > 0) {
-            throw new Error(rejected.map(function (entry) { return entry.key + ': ' + entry.note }).join('; '))
+      var text = draft
+      var dirty = draft !== JSON.stringify(props.value)
+      var saveDraft = function () {
+        if (props.disabled || busy || !dirty) return
+        var next
+        if (control === 'number') {
+          if (!/^\d+$/.test(draft.trim()) || !Number.isSafeInteger(Number(draft))) {
+            setError(props.t('settings.invalidNumber'))
+            return
           }
-          setNotice(line)
-          return load()
-        }).catch(function (error) {
-          setNotice(String(error && error.message ? error.message : error))
-          throw error
+          next = Number(draft)
+        } else {
+          try { next = JSON.parse(draft) } catch { next = null }
+          if (!Array.isArray(next) || !next.every(function (item) { return typeof item === 'string' })) {
+            setError(props.t('settings.invalidArray'))
+            return
+          }
+        }
+        change(next, next)
+      }
+      var input
+      if (control === 'boolean') {
+        input = h(Select, {
+          label: props.label,
+          disabled: props.disabled || busy,
+          value: value ? 'true' : 'false',
+          options: [
+            { value: 'true', label: props.t('settings.on') },
+            { value: 'false', label: props.t('settings.off') },
+          ],
+          onPick: function (next) { change(next === 'true', next === 'true') },
+        })
+      } else if (control === 'enum') {
+        input = h(Select, {
+          label: props.label,
+          disabled: props.disabled || busy,
+          value: String(value),
+          options: [
+            { value: 'none', label: props.t('settings.scopeNone') },
+            { value: 'family', label: props.t('settings.scopeFamily') },
+          ],
+          onPick: function (next) { change(next, next) },
+        })
+      } else {
+        input = h('input', {
+          className: 'cc-input',
+          value: text,
+          spellCheck: false,
+          name: key,
+          autoComplete: 'off',
+          inputMode: control === 'number' ? 'numeric' : 'text',
+          'aria-label': props.label,
+          'aria-invalid': error !== '' ? 'true' : undefined,
+          'aria-describedby': 'cc-note-' + key + (error ? ' cc-error-' + key : ''),
+          disabled: props.disabled || busy,
+          onChange: function (event) {
+            setDraft(event.target.value)
+            setError('')
+          },
+          onKeyDown: function (event) {
+            if (event.key === 'Enter' && !event.nativeEvent?.isComposing) {
+              event.preventDefault()
+              saveDraft()
+            }
+          },
         })
       }
 
-      var rows = []
-      keysOf(defaults).concat(keysOf(policy)).forEach(function (key) {
-        if (rows.indexOf(key) >= 0) return
-        if (GROUP_ORDER.indexOf(groupOf(key)) < 0) return
-        rows.push(key)
-      })
-      rows.sort(function (a, b) {
-        var ga = GROUP_ORDER.indexOf(groupOf(a))
-        var gb = GROUP_ORDER.indexOf(groupOf(b))
-        return ga !== gb ? ga - gb : a.localeCompare(b)
-      })
-
-      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '12px', color: C.text } },
+      return h('div', { className: 'cc-row' + (control === 'array' ? ' cc-row-wide' : '') },
         h('div', null,
-          h('div', { style: { fontSize: '13px', fontWeight: 600, marginBottom: '4px' } }, 'Context classification'),
-          h('div', { style: { color: C.dim, lineHeight: 1.6 } },
-            'Policy is the operating shape, read on every step; the installed config stays as shipped. ',
-            'A key set here wins over it until you reset the key. These are the same numbers `/context` prints and the pill under the composer shows.')),
-        state.error ? h('div', { style: { color: C.bad } }, state.error) : null,
-        snap ? h('div', { style: { color: C.faint } },
-          num(snap.nodes) + ' nodes · ~' + num(snap.totalTokens) + ' tok · ' + snap.cards.length + ' cards · ' + snap.stored.count + ' originals stored') : null,
-        h('div', null, rows.map(function (key) {
-          return h(PolicyRow, {
-            key: key,
-            name: key,
-            value: policy[key],
-            fallback: defaults[key],
-            isSet: explicit.indexOf(key) >= 0,
-            disabled: !snap,
-            onApply: apply,
-          })
-        })),
-        notice ? h('div', { style: Object.assign({ color: C.faint }, mono('11px')) }, notice) : null,
-        h('div', { style: { color: C.faint, fontSize: '10px', marginTop: '4px' } },
-          snap ? snap.storeRoot : '',
+          h('div', { className: 'cc-row-name' }, props.label),
+          h('div', { className: 'cc-row-note', id: 'cc-note-' + key },
+            props.note + ' · ' + props.t('settings.default') + ' ' + show(props.fallback)),
+          error === '' ? null : h('div', { className: 'cc-row-error', id: 'cc-error-' + key, role: 'alert' }, error),
+          control === 'number' || control === 'array'
+            ? h('div', { className: 'cc-draft-status', role: 'status' }, busy ? props.t('settings.saving') : dirty ? props.t('settings.unsaved') : '')
+            : null),
+        input,
+        h('div', { className: 'cc-actions' },
+          control === 'boolean' || control === 'enum' ? null : h('button', {
+            type: 'button',
+            className: 'cc-btn',
+            disabled: props.disabled || busy || !dirty,
+            onClick: saveDraft,
+          }, busy ? props.t('settings.saving') : props.t('settings.set')),
           h('button', {
             type: 'button',
-            onClick: function () { load() },
-            style: { marginLeft: '10px', background: 'transparent', border: 0, color: C.accent, fontSize: '10px', cursor: 'pointer' },
-          }, state.busy ? 'reading…' : 'reload')))
+            className: 'cc-btn',
+            disabled: props.disabled || busy || !props.isSet,
+            onClick: function () { change(null) },
+          }, props.t('settings.reset'))))
+    }
+    function show(value) {
+      if (Array.isArray(value)) return JSON.stringify(value)
+      if (typeof value === 'boolean') return value ? 'true' : 'false'
+      return String(value)
     }
 
+    function SettingsBody(props) {
+      var t = props.t
+      var lang = props.lang
+      var state = props.state
+      var snapshot = state.snapshot
+      // Settings use persisted dotted keys; policy contains the effective Host config.
+      var policy = (snapshot && snapshot.values) || {}
+      if (snapshot && !snapshot.values) {
+        var legacy = snapshot.policy || {}
+        var legacyKeys = {
+          'cards.maxPerStep': 'maxCardsPerPass',
+          'cards.maxPerSession': 'maxCardsPerSession',
+          'cards.maxChars': 'maxCardChars',
+          'cards.thresholdChars': 'thresholdChars',
+          'lanes.budgetShare': 'l3BudgetShare',
+          'lanes.keepRecent': 'keepRecentResults',
+          'lanes.protectedTools': 'protectedTools',
+          'l1.anchors': 'l1Anchors',
+          'l1.anchorMaxIds': 'l1AnchorMaxIds',
+          'subagents.allowCards': 'allowSubagentCards',
+          'subagents.allowRecall': 'allowSubagentRecall',
+          'sharing.scope': 'sharingScope',
+          'recall.budgetChars': 'recallBudgetChars',
+          'lanes.cacheAware': 'cacheAware',
+          'lanes.cacheFactor': 'cacheFactor',
+        }
+        Object.keys(DEFAULTS).forEach(function (key) {
+          if (legacy[key] !== undefined) policy[key] = legacy[key]
+          else if (legacy[legacyKeys[key]] !== undefined) policy[key] = legacy[legacyKeys[key]]
+        })
+        if (policy['cards.maxChars'] === undefined &&
+            typeof legacy.headChars === 'number' && typeof legacy.tailChars === 'number') {
+          policy['cards.maxChars'] = legacy.headChars + legacy.tailChars
+        }
+      }
+      var defaults = (snapshot && snapshot.defaults) || {}
+      var explicit = (snapshot && snapshot.explicit) || []
+
+      var keys = Object.keys(DEFAULTS)
+      keysOf(policy).concat(keysOf(defaults)).forEach(function (key) {
+        if (keys.indexOf(key) < 0 && GROUPS.indexOf(groupOf(key)) >= 0) keys.push(key)
+      })
+      var groups = GROUPS.filter(function (group) {
+        return keys.some(function (key) { return groupOf(key) === group })
+      })
+
+      if (!snapshot) {
+        return h('section', { className: 'cc-page', 'aria-busy': state.busy },
+          h('div', { className: 'cc-head' }, t('section.title')),
+          h('div', { className: state.error ? 'cc-error' : 'cc-note', role: state.error ? 'alert' : 'status' },
+            state.error || t('common.loading')),
+          state.error ? h('button', { type: 'button', className: 'cc-btn', onClick: props.refresh, disabled: state.busy }, t('settings.reload')) : null)
+      }
+      return h('section', { className: 'cc-page', 'aria-busy': state.busy },
+        h('div', { className: 'cc-head' },
+          h('span', null, t('section.title')),
+          h('span', { className: 'cc-actions' },
+            h('button', { type: 'button', className: 'cc-btn', onClick: props.refresh, disabled: state.busy },
+              state.busy ? t('common.loading') : t('settings.reload')))),
+        h('div', { className: 'cc-rule' }),
+        h('div', { className: 'cc-note' }, t('section.intro')),
+        state.error ? h('div', { className: 'cc-error', role: 'status', style: { marginTop: '8px' } }, state.error) : null,
+        groups.map(function (group) {
+          var names = GROUP_LABELS[group] || [group, group]
+          return h('div', { key: group },
+            h('div', { className: 'cc-group' }, lang === 'zh' ? names[0] : names[1]),
+            h('div', { className: 'cc-settings-grid' },
+            keys.filter(function (key) { return groupOf(key) === group }).map(function (key) {
+              var label = LABELS[key] || [key, key, '', '']
+              var value = policy[key]
+              if (value === undefined) value = defaults[key]
+              if (value === undefined) value = DEFAULTS[key]
+              return h(PolicyRow, {
+                key: key,
+                name: key,
+                t: t,
+                control: controlOf(key, value),
+                label: lang === 'zh' ? label[0] : label[1],
+                note: lang === 'zh' ? label[2] : label[3],
+                value: value,
+                fallback: defaults[key] === undefined ? DEFAULTS[key] : defaults[key],
+                isSet: explicit.indexOf(key) >= 0,
+                disabled: state.busy || !props.canWrite,
+                write: props.write,
+              })
+            })))
+        }),
+        snapshot && snapshot.storeRoot ? h('div', { className: 'cc-note cc-mono', style: { marginTop: '10px' } }, snapshot.storeRoot) : null)
+    }
+
+    function makeSettingsPage(ctx) {
+      function requestSettings(method, patch) { return callSettings(ctx, method, patch) }
+      return function SettingsPage() {
+        var t = React.useMemo(function () { return translator(ctx) }, [])
+        var stateHook = React.useState({ snapshot: null, error: '', busy: true })
+        var state = stateHook[0]
+        var setState = stateHook[1]
+
+        var refresh = React.useCallback(function () {
+          setState(function (prev) { return { snapshot: prev.snapshot, error: '', busy: true } })
+          try {
+            return requestSettings('read').then(function (snapshot) {
+              setState({ snapshot: snapshot, error: '', busy: false })
+              return true
+            }).catch(function (error) {
+              setState(function (prev) {
+                return { snapshot: prev.snapshot, error: t('settings.readFailed') + '：' + String(error && error.message ? error.message : error), busy: false }
+              })
+              return false
+            })
+          } catch (error) {
+            setState(function (prev) {
+              return { snapshot: prev.snapshot, error: t('settings.readFailed') + '：' + String(error && error.message ? error.message : error), busy: false }
+            })
+            return Promise.resolve(false)
+          }
+        }, [])
+
+        React.useEffect(function () { refresh() }, [refresh])
+
+        var write = function (patch) {
+          return requestSettings('update', patch).then(function (result) {
+            var rejected = result && result.rejected
+            if (Array.isArray(rejected) && rejected.length > 0) {
+              throw new Error(rejected.map(function (entry) { return entry.key + ': ' + entry.note }).join('; '))
+            }
+            return refresh().then(function (ok) {
+              if (!ok) throw new Error(t('settings.readFailed'))
+            })
+          })
+        }
+
+        try {
+          return h(SettingsBody, {
+            t: t,
+            lang: languageOf(),
+            state: state,
+            canWrite: true,
+            refresh: refresh,
+            write: write,
+          })
+        } catch (error) {
+          return h('div', { className: 'cc-error' }, t('settings.failed') + ': ' + String(error && error.message ? error.message : error))
+        }
+      }
+    }
+
+    /**
+     * Navigation glyph: three lanes that narrow as they go down, stroked in
+     * `currentColor` so it is black on a light theme and white on a dark one,
+     * on a transparent background. Nothing filled, nothing coloured.
+     */
+    function SectionIcon(props) {
+      var edge = props && typeof props.size === 'number' && props.size > 0 ? props.size : 16
+      var dim = props && props.active === false
+      return h('svg', {
+        width: edge,
+        height: edge,
+        viewBox: '0 0 24 24',
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.6,
+        strokeLinecap: 'round',
+        'aria-hidden': 'true',
+        style: { display: 'block', opacity: dim ? 0.72 : 1 },
+      },
+      h('rect', { x: 3.4, y: 4.4, width: 17.2, height: 4.2, rx: 1.6 }),
+      h('rect', { x: 3.4, y: 10.3, width: 11.4, height: 4.2, rx: 1.6 }),
+      h('rect', { x: 3.4, y: 16.2, width: 6.2, height: 4.2, rx: 1.6 }))
+    }
+
+    // ── entry ─────────────────────────────────────────────────────────────
+
     function apply(ctx) {
+      ensureStyles()
       var Dock = makeDock(ctx)
+      var SettingsPage = makeSettingsPage(ctx)
+
+      try {
+        ctx.effect(function () {
+          return ctx.locale.register(NS, STRINGS)
+        }, 'context-classification: dictionaries')
+      } catch {
+        // no locale service: translator() already covers both languages
+      }
+
       ctx.slots.inject(DOCK, function* () {
         yield ctx.slots.register({
           name: DOCK,
           id: 'context-classification.cards',
           order: 2,
-          inject: function (sessionId) {
-            return { sessionId: sessionId }
-          },
+          label: 'context',
         }, Dock)
       })
 
@@ -512,11 +1091,20 @@ window.__ModuleLoader__.load({
           name: SECTION,
           id: SECTION_ID,
           order: 30,
-          label: function () { return 'Context classification' },
-        }, makeSettingsPage(ctx))
+          label: function () { return translator(ctx)('section.title') },
+          locale: NS,
+        }, SettingsPage)
+      })
+
+      ctx.slots.inject(SECTION_ICON, function* () {
+        yield ctx.slots.register({
+          name: SECTION_ICON,
+          id: SECTION_ID,
+          locale: NS,
+        }, SectionIcon)
       })
     }
 
-    return { apply: apply, inject: ['slots'] }
+    return { apply: apply, inject: ['slots', 'remote', 'locale'] }
   },
 })

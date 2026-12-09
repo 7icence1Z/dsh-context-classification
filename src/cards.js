@@ -74,11 +74,13 @@ export function buildCard({ id, tool, chars, lines, turn, step, text, headChars,
   const { head, tail } = splitExcerpts(text, headChars, tailChars)
   const where = Number.isFinite(turn) && Number.isFinite(step) ? `turn ${turn}, step ${step}` : 'earlier in this session'
   const who = tool === '' ? 'tool output' : `${tool} output`
+  const facts = extractFacts(text)
   const lines$ = [
     `${CARD_PREFIX}${id}] ${who} elided — ${chars.toLocaleString('en-US')} chars / ${lines.toLocaleString('en-US')} lines (${where})`,
     `Original stored verbatim outside the window. Read it: context_recall {"id": "${id}"} `
       + `— or search it: {"id": "${id}", "mode": "grep", "pattern": "..."}`,
   ]
+  if (facts.length > 0) lines$.push(`facts: ${facts.join(' · ')}`)
   // A stub card keeps no excerpt: it exists because the lane is over budget, not
   // because one result was too big. Its whole value is the recall id.
   if (headChars > 0) lines$.push(`--- first ${headChars} chars ---`, head)
@@ -87,6 +89,49 @@ export function buildCard({ id, tool, chars, lines, turn, step, text, headChars,
   return lines$.join('\n')
 }
 
+/**
+ * Deterministic facts that survive carding.
+ *
+ * A card hides the body, and a model that cannot see the body may re-run the
+ * work that produced it. These are the few readings a person would quote when
+ * summarizing a result — exit status, the leading error, test tallies, touched
+ * paths, the longest duration — extracted by pattern, never by a model, and
+ * bounded so the facts line stays smaller than the excerpt it replaces.
+ *
+ * @param {string} text original result text.
+ * @returns {string[]} short fact strings, in a stable order.
+ */
+export function extractFacts(text) {
+  const flat = String(text ?? '').replace(/\r/g, '')
+  const facts = []
+  const exit = /\[exit code: (\d+)\]/i.exec(flat)
+    ?? /\bexit(?:ed)?(?: with)? (?:code|status) (\d+)\b/i.exec(flat)
+  if (exit !== null) facts.push(`exit ${exit[1]}`)
+
+  const error = /\b([A-Za-z_$][\w.$]*(?:Error|Exception))\b(?::\s*([^\n]{0,90}))?/.exec(flat)
+  if (error !== null) {
+    const detail = error[2] === undefined ? '' : `: ${error[2].trim()}`
+    facts.push(`${error[1]}${detail}`.slice(0, 130))
+  }
+
+  const fail = /#\s*fail(?:ed)? (\d+)/i.exec(flat) ?? /\b(\d+) (?:tests? )?failing\b/i.exec(flat)
+  const pass = /#\s*pass(?:ed)? (\d+)/i.exec(flat)
+  const tally = [pass === null ? '' : `${pass[1]} passed`, fail === null ? '' : `${fail[1]} failed`]
+    .filter(part => part !== '')
+  if (tally.length > 0) facts.push(tally.join(', '))
+
+  const paths = new Set()
+  const pathPattern = /(?:[A-Za-z]:\\[^\s"'`,;|]+|(?:src|test|docs|lib|scripts)\/[\w./@-]+)/g
+  for (const match of flat.matchAll(pathPattern)) {
+    paths.add(match[0].replace(/[.:]+$/, ''))
+    if (paths.size >= 3) break
+  }
+  if (paths.size > 0) facts.push(`paths: ${[...paths].join(', ')}`)
+
+  const duration = /\b(\d+(?:\.\d+)?)\s?(ms|s|sec|seconds)\b/i.exec(flat)
+  if (duration !== null) facts.push(`took ${duration[1]}${duration[2].toLowerCase()}`)
+  return facts
+}
 /** Clip a quoted line so a tombstone never quotes more than it removed. */
 export function gist(text, limit = 160) {
   const flat = String(text).replace(/\s+/g, ' ').trim()

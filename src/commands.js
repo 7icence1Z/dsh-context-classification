@@ -1,24 +1,19 @@
 /**
- * A `/context` command for humans, and the data source for the composer pill.
+ * A `/cc` command for human-facing reports and optional policy edits.
  *
- * The tool `context_lanes` is for the model, which should not spend a turn on a
- * status question. The same numbers are reachable from the UI: the client half of
- * this plugin calls `remote.commands.execute('/context --json')` on open and
- * renders the result in a small panel. One implementation, two callers, and the
- * human can type the command themselves when they want the report in the chat.
- *
- * The command also writes policy, because the settings page needs a way to
- * change one key without a file editor: `set <key> <value>` and `reset <key>`.
+ * The composer and settings use the independent API in settings.js;
+ * neither interface executes conversation commands.
+ * Users may still type `set <key> <value>` or `reset <key>` through /cc.
  *
  * @module dsh-context-classification/commands
  */
 
 import { measureSession } from './lanes.js'
-import { applyPolicy, policyDefaults, readPolicy, writePolicy } from './policy.js'
+import { applyPolicy, valuesForConfig, readPolicy, writePolicy } from './policy.js'
 import { storeKeyFor } from './scope.js'
 
 /** The command name, without its slash. */
-export const COMMAND_NAME = 'context'
+export const COMMAND_NAME = 'cc'
 
 /**
  * Build the payload the panel and the human both read.
@@ -50,8 +45,9 @@ export function contextSnapshot(api, session) {
     summaryKinds: measurement.summaryKinds,
     stored: store.inventory(live.storeKey),
     cards,
+    values: valuesForConfig(live),
     policy: live,
-    defaults: policyDefaults(),
+    defaults: valuesForConfig(config),
     explicit: policy.explicit,
     rejected: policy.rejected,
     storeRoot: store.root,
@@ -78,19 +74,21 @@ export function registerCommands(ctx, api) {
         const setMatch = /^set\s+(\S+)\s+(.+)$/i.exec(input)
         if (setMatch) {
           const result = writePolicy(api.store.root, { [setMatch[1]]: parseValue(setMatch[2]) })
-          return { kind: result.rejected.length > 0 ? 'error' : 'success', text: JSON.stringify({ changed: result.changed, rejected: result.rejected, policy: result.values }) }
+          return { kind: result.rejected.length > 0 ? 'error' : 'success', text: JSON.stringify({ changed: result.changed, rejected: result.rejected, policy: result.values }, null, 2) }
         }
 
         const resetMatch = /^reset\s+(\S+)$/i.exec(input)
         if (resetMatch) {
           const result = writePolicy(api.store.root, { [`reset.${resetMatch[1]}`]: true })
-          return { kind: result.rejected.length > 0 ? 'error' : 'success', text: JSON.stringify({ changed: result.changed, rejected: result.rejected, policy: result.values }) }
+          return { kind: result.rejected.length > 0 ? 'error' : 'success', text: JSON.stringify({ changed: result.changed, rejected: result.rejected, policy: result.values }, null, 2) }
         }
 
         const agent = invocation.agent
         const session = agent?.session ?? agent?.ctx?.session ?? agent
         const snapshot = contextSnapshot(api, session)
-        if (json) return { kind: 'success', text: JSON.stringify(snapshot) }
+        // DSH's command card only offers expansion for text containing a newline.
+        // Keep JSON parseable by the settings bridge while exposing a disclosure body.
+        if (json) return { kind: 'success', text: JSON.stringify(snapshot, null, 2) }
         return { kind: 'success', text: formatText(snapshot) }
       } catch (error) {
         return { kind: 'error', text: `context: ${error instanceof Error ? error.message : String(error)}` }

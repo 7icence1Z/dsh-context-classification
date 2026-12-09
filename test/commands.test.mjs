@@ -16,7 +16,7 @@ function setup() {
   return { store, config }
 }
 
-test('command: registers /context and returns a parsed snapshot', async () => {
+test('command: registers /cc and returns a parsed snapshot', async () => {
   const { store, config } = setup()
   const session = new FakeSession('cmd-session')
   session.pushUser('do the thing')
@@ -42,6 +42,21 @@ test('command: registers /context and returns a parsed snapshot', async () => {
   assert.doesNotMatch(human.text, /^\{/, 'the plain form is text, not json')
 })
 
+test('command: successful reports expose a multiline body for the DSH disclosure', async () => {
+  const { store, config } = setup()
+  const session = new FakeSession('cmd-disclosure')
+  const registered = []
+  registerCommands({ commands: { register: spec => registered.push(spec) } }, { config, store })
+  for (const rawInput of ['', '--json', 'set cards.maxPerStep 2', 'reset cards.maxPerStep']) {
+    const result = await registered[0].handler({ agent: { session }, rawInput })
+    assert.equal(result.kind, 'success', rawInput)
+    // GenericCommandCard only renders an expandable body when text includes a newline.
+    assert.ok(result.text.includes('\n'), `${rawInput || '/cc'} must be expandable`)
+    assert.ok(result.text.trim().length > 0)
+    if (rawInput !== '') assert.equal(typeof JSON.parse(result.text), 'object')
+  }
+})
+
 test('command: an error is reported, never thrown at the caller', async () => {
   const { store, config } = setup()
   const registered = []
@@ -62,6 +77,32 @@ test('command: the snapshot follows the policy document', async () => {
   const snapshot = contextSnapshot({ config, store }, session)
   assert.equal(snapshot.policy.maxCardsPerPass, 2)
   assert.deepEqual(snapshot.explicit, ['cards.maxPerStep'])
+})
+
+test('command: values carries the saved policy in dotted keys, policy stays the live config', async () => {
+  const { store, config } = setup()
+  const session = new FakeSession('cmd-values')
+  const { writePolicy } = await import('../src/policy.js')
+  writePolicy(store.root, { 'cards.maxPerStep': 2, 'lanes.protectedTools': ['pwsh'] })
+
+  const snapshot = contextSnapshot({ config, store }, session)
+
+  // The settings page reads the effective configuration through dotted keys.
+  // Unset keys inherit installation defaults rather than schema defaults.
+  assert.equal(snapshot.values['cards.maxPerStep'], 2)
+  assert.deepEqual(snapshot.values['lanes.protectedTools'], ['pwsh'])
+  assert.equal(snapshot.values['cards.maxChars'], 500, 'unset keys inherit the installed head/tail lengths')
+  assert.equal(snapshot.defaults['cards.maxChars'], 500)
+  assert.equal(snapshot.values['cards.maxChars'], snapshot.policy.headChars + snapshot.policy.tailChars)
+  assert.equal(snapshot.values['maxCardsPerPass'], undefined, 'internal names stay out of values')
+
+  // `policy` is still the live config other callers use; the two views coexist.
+  assert.equal(snapshot.policy.maxCardsPerPass, 2)
+  assert.deepEqual(snapshot.policy.protectedTools, ['pwsh'])
+
+  const roundTrip = JSON.parse(JSON.stringify(snapshot))
+  assert.equal(roundTrip.values['cards.maxPerStep'], 2, 'values survives the JSON bridge')
+  assert.equal(roundTrip.policy.maxCardsPerPass, 2)
 })
 
 test('command: set and reset write the policy document, and refuse nonsense', async () => {
