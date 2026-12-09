@@ -7,6 +7,6 @@ url: https://github.com/7icence1Z/dsh-context-classification
 name: 7icence1Z/dsh-context-classification
 category: session
 description:
-  en: "Turns oversized or lane-over-budget tool output into index cards whose verbatim original returns on demand, and marks compaction summaries with where the user's own words were archived."
-  zh: "把超长或超出层级预算的工具输出换成索引卡片，原文可按需取回；压缩摘要会标注被它吞掉的用户原话存在哪里。"
+  en: "Stores context window content by type and supports on-demand context recall."
+  zh: "按内容类型存储上下文窗口中的内容，并支持按需调回上下文。"
 icon: https://github.com/7icence1Z/dsh-context-classification/blob/main/assets/icon-180.png?raw=true
