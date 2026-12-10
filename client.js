@@ -93,10 +93,10 @@ window.__ModuleLoader__.load({
         "Keep output from these tools in full. Use a JSON array of strings, such as [\"read\"]."
       ],
       "l1.anchors": [
-        "保留引用位置",
-        "Reference anchors",
-        "保留用户消息及摘要中引用的消息位置。",
-        "Preserve locations of messages referenced by user messages and summaries."
+        "归档用户消息",
+        "Archive user messages",
+        "保留用户原文，供 context_recall 回读。",
+        "Keep original user messages available for context_recall."
       ],
       "l1.anchorMaxIds": [
         "引用位置数量上限",
@@ -167,7 +167,7 @@ window.__ModuleLoader__.load({
         'panel.lanes': 'Context categories',
         'panel.kinds': 'Notice types',
         'panel.cards': 'Index cards',
-        'panel.cardScope': 'Cards in the current model context. Up to 60 stored index entries are listed below.',
+        'panel.cardScope': 'Cards in the current model context. Up to 60 detail entries are listed below.',
         'panel.empty': 'No cards in the current model context.',
         'panel.noDetails': 'Cards are present, but index details are unavailable.',
         'panel.close': 'Close',
@@ -200,7 +200,7 @@ window.__ModuleLoader__.load({
         'panel.lanes': '内容分类',
         'panel.kinds': '通知类型',
         'panel.cards': '索引卡片',
-        'panel.cardScope': '数量来自当前模型上下文；下方最多显示 60 条已存索引明细。',
+        'panel.cardScope': '当前模型上下文中的卡片，最多显示 60 条明细。',
         'panel.empty': '当前模型上下文中暂无卡片。',
         'panel.noDetails': '当前上下文已有卡片，但暂无索引明细。',
         'panel.close': '关闭',
@@ -491,6 +491,108 @@ window.__ModuleLoader__.load({
           h(CardTable, { cards: snapshot.cards, count: snapshot.cardCount, t: t }))))
     }
 
+    // ── composer Dock status lifecycle ───────────────────────────────────
+    // Chat activity only marks a per-session controller dirty. It never tears
+    // down an in-flight status read nor pushes a pending timer back, so a
+    // continuously streaming conversation still reads on a fixed cadence.
+
+    var DOCK_ACTIVITY_MIN_MS = 1000
+
+    /** O(1) activity fingerprint: array length plus the tail node only. */
+    function dockActivitySignature(nodes) {
+      if (!nodes || typeof nodes.length !== 'number' || nodes.length === 0) return '0'
+      var length = nodes.length
+      var last = nodes[length - 1]
+      if (!last || typeof last !== 'object') return String(length)
+      var content = last.content
+      var contentLength = -1
+      if (typeof content === 'string') contentLength = content.length
+      else if (content && typeof content.length === 'number') contentLength = content.length
+      var blocks = last.blocks
+      if ((!blocks || typeof blocks.length !== 'number') &&
+        content && typeof content === 'object' && !Array.isArray(content)) {
+        blocks = content.blocks
+      }
+      var blockLength = blocks && typeof blocks.length === 'number' ? blocks.length : -1
+      // Assistant streams grow the tail block in place; the array length stays put.
+      var tailText = -1
+      var tailArgs = -1
+      var tail = Array.isArray(blocks) && blocks.length > 0 ? blocks[blocks.length - 1]
+        : Array.isArray(content) && content.length > 0 ? content[content.length - 1] : content
+      if (tail && typeof tail === 'object') {
+        if (typeof tail.text === 'string') tailText = tail.text.length
+        else if (tail.text && typeof tail.text.text === 'string') tailText = tail.text.text.length
+        if (typeof tail.argsRaw === 'string') tailArgs = tail.argsRaw.length
+      }
+      var running = 0
+      if (last.running === true) running = 1
+      else if (last.status === 'running' || last.status === 'streaming' || last.status === 'pending') running = 1
+      var outcome = last.outcome
+      var outcomeKey = typeof outcome === 'string' || typeof outcome === 'number' ? String(outcome)
+        : outcome && typeof outcome === 'object' ? String(outcome.kind || outcome.status || '') : ''
+      return length + '|' + String(last.id) + '|' + String(last.seq) + '|' + String(last.kind) + '|' +
+        contentLength + '|' + blockLength + '|' + tailText + '|' + tailArgs + '|' + running + '|' + outcomeKey
+    }
+
+    function dockController(sessionId, refreshCount, open) {
+      return {
+        sessionId: sessionId,
+        active: true,
+        inflight: false,
+        dirty: false,
+        forced: false,
+        timer: null,
+        lastStart: 0,
+        openSeen: !!open,
+        refreshSeen: String(sessionId) + ':' + refreshCount,
+      }
+    }
+
+    function dockClearTimer(controller) {
+      if (controller.timer !== null) {
+        clearTimeout(controller.timer)
+        controller.timer = null
+      }
+    }
+
+    // Single-flight scheduler. Activity sets dirty; a pending timer is kept as-is
+    // so chunks cannot postpone the read forever, and no dirty means no timer.
+    function dockDrain(controller, start) {
+      if (!controller.active || controller.inflight) return
+      if (!controller.dirty && !controller.forced) return
+      if (!controller.forced) {
+        var wait = controller.lastStart + DOCK_ACTIVITY_MIN_MS - Date.now()
+        if (wait > 0) {
+          if (controller.timer === null) {
+            controller.timer = setTimeout(function () {
+              controller.timer = null
+              dockDrain(controller, start)
+            }, wait)
+          }
+          return
+        }
+      }
+      dockClearTimer(controller)
+      start(controller)
+    }
+
+    function dockPoke(controller, start) {
+      if (!controller.active) return
+      controller.dirty = true
+      dockDrain(controller, start)
+    }
+
+    // Opening the panel and manual refresh bypass the cadence, but never start a
+    // second parallel read: an in-flight read gets exactly one follow-up.
+    function dockForce(controller, start) {
+      if (!controller.active) return
+      controller.dirty = true
+      controller.forced = true
+      if (controller.inflight) return
+      dockClearTimer(controller)
+      dockDrain(controller, start)
+    }
+
     function makeDock(ctx) {
       return function Dock(props) {
         var t = React.useMemo(function () { return translator(ctx) }, [])
@@ -519,31 +621,77 @@ window.__ModuleLoader__.load({
         var refreshState = React.useState(0)
         var refreshCount = refreshState[0]
         var setRefreshCount = refreshState[1]
-        var lastRead = React.useRef(null)
+        var lifecycleRef = React.useRef(null)
+
+        function startRead(controller) {
+          if (!controller.active || controller.inflight) return
+          controller.dirty = false
+          controller.forced = false
+          controller.inflight = true
+          controller.lastStart = Date.now()
+          setStatus(function (prev) {
+            return { sessionId: controller.sessionId, snapshot: prev.sessionId === controller.sessionId ? prev.snapshot : null, error: '' }
+          })
+          callSettings(ctx, 'status', controller.sessionId).then(function (value) {
+            controller.inflight = false
+            if (!controller.active) return
+            statsFromHost(value, languageOf())
+            setStatus({ sessionId: controller.sessionId, snapshot: value, error: '' })
+            dockDrain(controller, startRead)
+          }).catch(function (failure) {
+            controller.inflight = false
+            if (!controller.active) return
+            setStatus({ sessionId: controller.sessionId, snapshot: null, error: String(failure && failure.message ? failure.message : failure) })
+            dockDrain(controller, startRead)
+          })
+        }
+
+        // Only a session switch or unmount may abandon a read result.
         React.useEffect(function () {
-          if (!sessionId) return undefined
-          var active = true
-          var previous = lastRead.current
-          var immediate = !previous || previous.sessionId !== sessionId || (!previous.open && open) || previous.refreshCount !== refreshCount
-          lastRead.current = { sessionId: sessionId, open: open, refreshCount: refreshCount }
-          function read() {
-            setStatus(function (prev) {
-              return { sessionId: sessionId, snapshot: prev.sessionId === sessionId ? prev.snapshot : null, error: '' }
-            })
-            callSettings(ctx, 'status', sessionId).then(function (value) {
-              if (!active) return
-              statsFromHost(value, lang)
-              setStatus({ sessionId: sessionId, snapshot: value, error: '' })
-            }).catch(function (failure) {
-              if (!active) return
-              setStatus({ sessionId: sessionId, snapshot: null, error: String(failure && failure.message ? failure.message : failure) })
-            })
+          if (!sessionId) {
+            var orphan = lifecycleRef.current
+            if (orphan) { orphan.active = false; dockClearTimer(orphan) }
+            lifecycleRef.current = null
+            return undefined
           }
-          var timer = null
-          if (immediate) read()
-          else timer = setTimeout(read, 200)
-          return function () { active = false; if (timer !== null) clearTimeout(timer) }
-        }, [sessionId, chatNodes, open, refreshCount])
+          var controller = dockController(sessionId, refreshCount, open)
+          lifecycleRef.current = controller
+          return function () {
+            controller.active = false
+            dockClearTimer(controller)
+            if (lifecycleRef.current === controller) lifecycleRef.current = null
+          }
+        }, [sessionId])
+
+        // Activity is a stable O(1) fingerprint, never the chat array reference:
+        // status rerenders that hand back a fresh array must not schedule reads.
+        var activity = dockActivitySignature(chatNodes)
+        React.useEffect(function () {
+          var controller = lifecycleRef.current
+          if (!controller || !controller.active) return undefined
+          dockPoke(controller, startRead)
+          return undefined
+        }, [sessionId, activity])
+
+        // Opening the panel forces one read (now, or once after the in-flight read).
+        React.useEffect(function () {
+          var controller = lifecycleRef.current
+          if (!controller || !controller.active) return undefined
+          if (controller.openSeen === open) return undefined
+          controller.openSeen = open
+          if (open) dockForce(controller, startRead)
+          return undefined
+        }, [sessionId, open])
+
+        var refreshVersion = String(sessionId) + ':' + refreshCount
+        React.useEffect(function () {
+          var controller = lifecycleRef.current
+          if (!controller || !controller.active) return undefined
+          if (controller.refreshSeen === refreshVersion) return undefined
+          controller.refreshSeen = refreshVersion
+          dockForce(controller, startRead)
+          return undefined
+        }, [sessionId, refreshVersion])
         var snapshot = status.sessionId === sessionId && status.snapshot ? statsFromHost(status.snapshot, lang) : null
         var error = status.sessionId === sessionId ? status.error : ''
 

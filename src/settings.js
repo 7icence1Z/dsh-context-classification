@@ -7,12 +7,23 @@ export function registerSettings(ctx, { config, store }) {
   const contribution = settingsRemoteContribution()
   const parsePatch = contribution.descriptors[1].parameters[0].codec.create().parse
   const parseSessionId = contribution.descriptors[2].parameters[0].codec.create().parse
+  let statusCache = new WeakMap()
   const service = {
     status(input) {
       const sessionId = parseSessionId(input)
       const session = ctx.sessions.get(sessionId)
       if (!session) throw new Error('Session is not loaded: ' + sessionId)
-      return contextSnapshot({ config, store }, session)
+      const nodes = session.surface?.nodes
+      const events = Array.isArray(session.events) ? session.events : Array.isArray(session.log) ? session.log : null
+      const revision = [nodes?.length ?? 0, nodes?.[nodes.length - 1] ?? -1, events?.length ?? -1]
+      const cached = statusCache.get(session)
+      const now = Date.now()
+      if (cached && now - cached.at < 1000 && cached.revision.every((value, index) => value === revision[index])) {
+        return cached.snapshot
+      }
+      const snapshot = contextSnapshot({ config, store }, session, { includeArchive: false })
+      statusCache.set(session, { at: now, revision, snapshot })
+      return snapshot
     },
     read() {
       const policy = readPolicy(store.root)
@@ -35,6 +46,7 @@ export function registerSettings(ctx, { config, store }) {
       if (result.rejected.length) {
         throw new Error(result.rejected.map(entry => entry.key + ': ' + entry.note).join('; '))
       }
+      statusCache = new WeakMap()
       return service.read()
     },
   }

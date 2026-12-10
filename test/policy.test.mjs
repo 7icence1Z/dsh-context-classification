@@ -180,7 +180,9 @@ test('policy: sharing "family" gives a grandchild one index with the root, "none
     // seq, so a shared directory may not key files by seq alone.
     assert.equal(store.readLocal(child.id, id).text.length, 4000)
     assert.equal(store.readLocal('root', id), null, 'the root directory holds only its own files')
-    assert.equal(store.load('root', id).record.text.length, 4000, 'the family read finds it by scanning')
+    assert.equal(store.load('root', id), null, 'without a family key a foreign id is not readable')
+    assert.equal(store.load('root', id, { family: 'root' }).record.text.length, 4000, 'the family read finds it by lineage')
+    assert.equal(store.load('root', id, { family: 'some-other-project' }), null, 'a different family never sees it')
   } finally {
     cleanup()
   }

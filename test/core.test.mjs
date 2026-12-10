@@ -78,19 +78,23 @@ test('cards: the card names its id, size, and how to recall it', () => {
   assert.equal(card.includes('middlemiddle'), false)
 })
 
-test('store: originals round-trip, leave no temp file, and survive a foreign session lookup', () => {
+test('store: originals round-trip, stay inside their session, and share only by family', () => {
   const root = mkdtempSync(join(tmpdir(), 'cc-store-'))
   try {
-    const store = new OriginalStore(root).ensure()
+    const store = new OriginalStore(root, { family: 'proj-1' }).ensure()
     const record = { id: 'r1', sessionId: 'sess/with:odd chars', seq: 1, chars: 5, text: 'hello' }
     assert.deepEqual(store.save(record), { path: store.pathFor('sess/with:odd chars', 'r1'), written: true })
     assert.equal(store.save(record).written, false, 'the first write wins')
     const hit = store.load('sess/with:odd chars', 'r1')
     assert.equal(hit.record.text, 'hello')
     assert.equal(hit.crossSession, null)
-    const foreign = store.load('another-session', 'r1')
-    assert.equal(foreign.record.text, 'hello')
-    assert.notEqual(foreign.crossSession, null)
+    // Isolation is the default: a foreign session cannot read the record even
+    // when it guesses the id, because no sharing key was named.
+    assert.equal(store.load('another-session', 'r1'), null)
+    const shared = store.load('another-session', 'r1', { family: 'proj-1' })
+    assert.equal(shared.record.text, 'hello')
+    assert.notEqual(shared.crossSession, null)
+    assert.equal(store.load('another-session', 'r1', { family: 'proj-2' }), null, 'another project never matches')
     assert.equal(store.load('another-session', 'r999'), null)
     assert.deepEqual(store.inventory('sess/with:odd chars'), { count: 1, chars: 5 })
     const leftovers = readdirSync(join(root, readdirSync(root)[0])).filter(name => name.endsWith('.tmp'))

@@ -21,7 +21,7 @@ export const COMMAND_NAME = 'cc'
  * @param {object} session the session the command runs in.
  * @returns {object} plain data, safe to serialise.
  */
-export function contextSnapshot(api, session) {
+export function contextSnapshot(api, session, { includeArchive = true } = {}) {
   const { config, store } = api
   const policy = readPolicy(store.root)
   const live = {
@@ -29,12 +29,12 @@ export function contextSnapshot(api, session) {
     storeKey: storeKeyFor(store.root, session, { 'sharing.scope': policy.values['sharing.scope'] }),
   }
   const measurement = measureSession(session)
-  const cards = store.ledger(live.storeKey, 60).map(card => ({
+  const cards = includeArchive ? store.ledger(live.storeKey, 60).map(card => ({
     id: card.id,
     tool: card.tool,
     chars: card.chars,
     cardChars: card.cardChars,
-  }))
+  })) : measurement.surfaceCards
   return {
     storeKey: live.storeKey,
     nodes: measurement.nodes,
@@ -43,7 +43,7 @@ export function contextSnapshot(api, session) {
     cardNodes: measurement.cardNodes,
     lanes: measurement.lanes.map(lane => ({ key: lane.key, label: lane.label, nodes: lane.nodes, chars: lane.chars, tokens: lane.tokens })),
     summaryKinds: measurement.summaryKinds,
-    stored: store.inventory(live.storeKey),
+    ...(includeArchive ? { stored: store.inventory(live.storeKey) } : {}),
     cards,
     values: valuesForConfig(live),
     policy: live,

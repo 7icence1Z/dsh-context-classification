@@ -49,7 +49,15 @@ test('anchors: L1 messages are archived verbatim before anything can shadow them
   assert.equal(store.ids(String(session.id)).length, 2)
 })
 
-test('anchors: a checkpoint names the archived messages it absorbed', (t) => {
+/**
+ * A compaction checkpoint is a replacement event owned by the
+ * `compaction/start..end` window that produced it. Both the session format and
+ * every client consumer identify it through that source kind, and the format
+ * refuses a checkpoint replacement outside its bracket, so rewriting the node
+ * with a late copy is a one-way loss: the log keeps two copies of the summary
+ * and the surface keeps none of the checkpoint identity.
+ */
+test('anchors: a compaction checkpoint is preserved, never replaced', (t) => {
   const store = makeStore(t)
   const session = new FakeSession()
   session.pushUser('Deploy to staging only.')
@@ -58,56 +66,48 @@ test('anchors: a checkpoint names the archived messages it absorbed', (t) => {
 
   // Archive first: the words are saved while they are still on the surface.
   archiveIntent(session, store)
-  // Compaction: those turns leave the surface, a checkpoint takes their place.
   dropFromSurface(session, absorbed)
   const checkpoint = session.pushUser('# Summary\n\nThe user asked about deployment and versions.', {
-    source: { kind: 'compact-checkpoint' },
+    source: { kind: 'compact-checkpoint', compactionId: 'c1' },
   })
+  const eventsBefore = session.events.length
+  const surfaceBefore = session.surface.nodes.slice()
 
-  const anchored = anchorSummaries(session, store, config)
-  assert.equal(anchored.length, 1)
-  assert.deepEqual(anchored[0].ids, ['u0', 'u1'])
+  assert.deepEqual(anchorSummaries(session, store, config), [])
 
-  const text = textOf(session.deriveEventMessage(session.eventAt(session.surface.nodes[0])).content)
-  assert.equal(text.startsWith('# Summary'), true, 'the summary itself is untouched')
-  assert.equal(text.includes(`${ANCHOR_MARK} 2 earlier user message(s)`), true)
-  assert.equal(text.includes('u0, u1'), true)
+  assert.equal(session.events.length, eventsBefore, 'no user-source copy is appended')
+  assert.deepEqual(session.surface.nodes, surfaceBefore, 'the checkpoint keeps its surface node')
+  assert.equal(session.surface.nodes[0], checkpoint.seq)
 
-  // The point of the anchor: the words come back.
-  const recalled = recallOriginal(store, String(session.id), { id: 'u1' }, { budgetChars: config.recallBudgetChars })
-  assert.equal(recalled.found, true)
-  assert.equal(recalled.text, 'And keep the version at 0.1.0.')
-  assert.equal(checkpoint.type, 'user/message')
+  const original = session.eventAt(checkpoint.seq)
+  assert.equal(original.data.source.kind, 'compact-checkpoint')
+  assert.equal(original.data.source.compactionId, 'c1')
+  assert.equal(
+    textOf(session.deriveEventMessage(original).content),
+    '# Summary\n\nThe user asked about deployment and versions.',
+  )
+  const replacementEvents = session.events.filter((event) => event.surfaceOp !== undefined)
+  assert.deepEqual(replacementEvents, [], 'no replacement copy exists at all')
 })
 
-test('anchors: the copy never claims to be a checkpoint', (t) => {
+test('anchors: archived messages stay recallable after compaction', (t) => {
   const store = makeStore(t)
   const session = new FakeSession()
-  session.pushUser('Only touch src/.')
+  session.pushUser('Deploy to staging only.')
+  session.pushUser('And keep the version at 0.1.0.')
   const absorbed = session.nodes.slice()
   archiveIntent(session, store)
   dropFromSurface(session, absorbed)
-  session.pushUser('# Summary\n\nEdited src/.', { source: { kind: 'compact-checkpoint', compactionId: 'c1' } })
+  session.pushUser('# Summary', { source: { kind: 'compact-checkpoint' } })
 
   anchorSummaries(session, store, config)
 
-  // A session log only accepts a `compact-checkpoint` message inside its own
-  // compaction/start..end window. This copy is written after that window closed,
-  // so keeping the source kind rewrote a healthy log into an unloadable one
-  // ("compaction checkpoint has no matching compaction/start"). Exactly one
-  // checkpoint may ever exist on the log: the one compaction itself wrote.
-  const checkpoints = session.events.filter(event => event.data?.source?.kind === 'compact-checkpoint')
-  assert.equal(checkpoints.length, 1, 'only the original checkpoint survives')
-  const checkpointSeq = checkpoints[0].seq
-  assert.equal(session.events[checkpointSeq].type, 'user/message')
-
-  const copies = session.events.filter(event => event.surfaceOp !== undefined && event.seq > checkpointSeq)
-  assert.equal(copies.length, 1)
-  assert.equal(copies[0].data.source.kind, 'user')
-  assert.equal('compactionId' in copies[0].data.source, false, 'the id would collide with the original transaction')
+  const recalled = recallOriginal(store, String(session.id), { id: 'u1' }, { budgetChars: config.recallBudgetChars })
+  assert.equal(recalled.found, true)
+  assert.equal(recalled.text, 'And keep the version at 0.1.0.')
 })
 
-test('anchors: a second run does not stack anchor lines', (t) => {
+test('anchors: repeated passes leave the checkpoint and the log untouched', (t) => {
   const store = makeStore(t)
   const session = new FakeSession()
   session.pushUser('First.')
@@ -115,47 +115,69 @@ test('anchors: a second run does not stack anchor lines', (t) => {
   archiveIntent(session, store)
   dropFromSurface(session, absorbed)
   session.pushUser('# Summary', { source: { kind: 'compact-checkpoint' } })
+  const eventsBefore = session.events.length
 
-  assert.equal(anchorSummaries(session, store, config).length, 1)
-  assert.equal(anchorSummaries(session, store, config).length, 0)
-  const text = textOf(session.deriveEventMessage(session.eventAt(session.surface.nodes[0])).content)
-  assert.equal(text.split(ANCHOR_MARK).length - 1, 1)
+  assert.deepEqual(anchorSummaries(session, store, config), [])
+  assert.deepEqual(anchorSummaries(session, store, config), [])
+  assert.equal(session.events.length, eventsBefore, 'never a replacement, never a stacked anchor line')
 })
 
-test('anchors: messages still on the surface are not listed', (t) => {
+test('anchors: a legacy user-source anchor copy is not archived as the person', (t) => {
   const store = makeStore(t)
   const session = new FakeSession()
-  session.pushUser('Old instruction.')
-  const absorbed = session.nodes.slice()
+  session.pushUser('Use pnpm.')
   archiveIntent(session, store)
-  dropFromSurface(session, absorbed)
-  session.pushUser('Fresh instruction, still visible.')
-  session.pushUser('# Summary', { source: { kind: 'compact-checkpoint' } })
 
-  archiveIntent(session, store)
-  const [anchor] = anchorSummaries(session, store, config)
-  assert.deepEqual(anchor.ids, ['u0'])
+  // Shape written by older plugin versions: a copy of the checkpoint, re-sourced
+  // as a user message, replacing the official checkpoint node.
+  const checkpoint = session.pushUser('# Summary\n\nUse pnpm.', { source: { kind: 'compact-checkpoint' } })
+  session.append(
+    'user/message',
+    {
+      ...checkpoint.data,
+      source: { kind: 'user' },
+      content: [{ type: 'text', text: `# Summary\n\nUse pnpm.\n\n${ANCHOR_MARK} 1 earlier user message(s) ...` }],
+    },
+    { surfaceOp: { op: 'replace', startSeq: checkpoint.seq, endSeq: checkpoint.seq }, sourceEventSeqs: [checkpoint.seq] },
+  )
+
+  // The copy quotes a summary, not the person's lane: archiveIntent must skip it.
+  assert.deepEqual(archiveIntent(session, store), [])
+  assert.deepEqual(store.ids(String(session.id)), ['u0'])
 })
 
-test('anchors: nothing is appended when there is nothing archived', (t) => {
+test('anchors: a checkpoint with no archived ids is still left untouched', (t) => {
   const store = makeStore(t)
   const session = new FakeSession()
   session.pushUser('# Summary of a session this plugin never saw', { source: { kind: 'compact-checkpoint' } })
+  const eventsBefore = session.events.length
 
   assert.deepEqual(archiveIntent(session, store), [])
   assert.deepEqual(anchorSummaries(session, store, config), [])
+  assert.equal(session.events.length, eventsBefore)
   assert.deepEqual(session.surface.nodes, [0])
 })
 
-test('anchors: the id list is capped at l1AnchorMaxIds, newest kept', (t) => {
+test('anchors: archive re-checks presence without reading stored originals', (t) => {
   const store = makeStore(t)
   const session = new FakeSession()
-  for (let index = 0; index < 20; index++) session.pushUser(`instruction ${index}`)
-  const absorbed = session.nodes.slice()
+  session.pushUser('Keep the build script.')
   archiveIntent(session, store)
-  dropFromSurface(session, absorbed)
-  session.pushUser('# Summary', { source: { kind: 'compact-checkpoint' } })
-  const [anchor] = anchorSummaries(session, store, resolveConfig({ l1AnchorMaxIds: 5 }))
-  assert.equal(anchor.ids.length, 5)
-  assert.deepEqual(anchor.ids, ['u15', 'u16', 'u17', 'u18', 'u19'])
+
+  // Every pre-step asks "is this id already stored?" for messages that are
+  // already archived, and the stored record may be megabytes. That question must
+  // be answered by the path existence check, never by reading the record.
+  let reads = 0
+  const readLocal = store.readLocal
+  store.readLocal = function countingReadLocal(...args) {
+    reads++
+    return readLocal.apply(this, args)
+  }
+  t.after(() => {
+    store.readLocal = readLocal
+  })
+
+  assert.deepEqual(archiveIntent(session, store), [])
+  assert.equal(reads, 0)
+  assert.equal(store.readLocal(String(session.id), 'u0').text, 'Keep the build script.')
 })

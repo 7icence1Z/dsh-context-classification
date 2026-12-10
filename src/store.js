@@ -16,6 +16,46 @@ import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSy
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 
+/** How many sessions keep a metadata snapshot warm before LRU eviction. */
+const META_CACHE_SESSIONS = 32
+
+/** How long a warm snapshot is trusted before file signatures are rechecked. */
+const META_CACHE_TTL_MS = 500
+
+/** A stat-only signature: enough to notice a rewritten file without reading it. */
+function signatureOf(stat) {
+  return `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`
+}
+
+/**
+ * Reduce a parsed record to the small scalars the ledger and inventory report.
+ *
+ * The big `text` field is deliberately dropped: it is read once to parse the
+ * record and then left to the garbage collector, never retained in memory.
+ *
+ * @param {unknown} parsed parsed JSON value.
+ * @param {string} name file name inside the session directory.
+ * @returns {{ row: object, countsInventory: boolean, inventoryChars: number } | null} metadata.
+ */
+function metadataOf(parsed, name) {
+  if (parsed === null) return null
+  const isObject = typeof parsed === 'object'
+  const record = isObject ? parsed : {}
+  const fallbackId = name.slice(0, -'.json'.length)
+  return {
+    row: {
+      id: String(record.id ?? fallbackId),
+      kind: typeof record.kind === 'string' ? record.kind : 'tool',
+      tool: typeof record.tool === 'string' ? record.tool : '',
+      chars: Number(record.chars ?? 0),
+      cardChars: Number(record.cardChars ?? 0),
+      at: Number(record.at ?? 0),
+    },
+    countsInventory: isObject,
+    inventoryChars: typeof record.chars === 'number' ? record.chars : 0,
+  }
+}
+
 /**
  * Default originals directory under the harness home.
  * @returns {string} absolute directory.
@@ -41,16 +81,219 @@ function safeSegment(sessionId) {
 export class OriginalStore {
   /**
    * @param {string} root absolute originals directory.
+   * @param {{ io?: { readFileSync?: Function, readdirSync?: Function, statSync?: Function, existsSync?: Function }, clock?: () => number, metaTtlMs?: number, metaCacheLimit?: number, family?: string | null }} [deps]
+   *   optional test seams: `io` overrides the read-only filesystem calls whose
+   *   count a test may want to observe, `clock` drives cache expiry, and the
+   *   two limits size the metadata cache. `family` is the sharing key that a
+   *   record must carry before another session may read it.
    */
-  constructor(root) {
+  constructor(root, deps = {}) {
     if (typeof root !== 'string' || root === '') throw new Error('context-classification: store root must be a non-empty path')
     this.root = root
+    /**
+     * Sharing key written into every new record. A read from a foreign session
+     * is allowed only when the record carries this exact key, so the default
+     * (null) keeps one project's originals out of another project's recall.
+     * @type {string | null}
+     */
+    this.family = typeof deps.family === 'string' && deps.family !== '' ? deps.family : null
+    const io = deps.io ?? {}
+    this.io = {
+      readFileSync: io.readFileSync ?? readFileSync,
+      readdirSync: io.readdirSync ?? readdirSync,
+      statSync: io.statSync ?? statSync,
+      existsSync: io.existsSync ?? existsSync,
+    }
+    this.clock = typeof deps.clock === 'function' ? deps.clock : () => Date.now()
+    this.metaTtlMs = Number.isFinite(deps.metaTtlMs) ? deps.metaTtlMs : META_CACHE_TTL_MS
+    this.metaCacheLimit = Number.isInteger(deps.metaCacheLimit) && deps.metaCacheLimit > 0
+      ? deps.metaCacheLimit
+      : META_CACHE_SESSIONS
+    /**
+     * Warm metadata by session id, in LRU order (oldest first). Each entry holds
+     * only small scalars, never a record's `text`.
+     * @type {Map<string, object>}
+     */
+    this._sessions = new Map()
   }
 
   /** Create the root eagerly so a broken path fails at activation, not mid-turn. */
   ensure() {
     mkdirSync(this.root, { recursive: true })
     return this
+  }
+
+  /**
+   * Whether one original is already stored, without reading or parsing it.
+   *
+   * The pre-step archive check runs for every user message on every step, and
+   * the record it tests may be megabytes: existence is all that question needs.
+   * A damaged file counts as present, matching the store's "first write wins,
+   * never overwrite" rule.
+   *
+   * @param {string} sessionId owning session.
+   * @param {string} id card id.
+   * @returns {boolean} true when the record path exists.
+   */
+  has(sessionId, id) {
+    return this.io.existsSync(this.pathFor(sessionId, id))
+  }
+
+  /** Alias for callers whose reading benefits from the explicit suffix. */
+  hasLocal(sessionId, id) {
+    return this.has(sessionId, id)
+  }
+
+  /**
+   * Warm metadata snapshot for one session, refreshed by directory mtime with a
+   * short TTL fallback for in-place rewrites. Touches the LRU order.
+   * @param {string} sessionId owning session.
+   * @returns {object} snapshot.
+   */
+  _refresh(sessionId) {
+    const dir = join(this.root, safeSegment(sessionId))
+    const now = this.clock()
+    const cached = this._sessions.get(sessionId)
+    if (cached !== undefined && cached.dir === dir) {
+      const dirMtimeMs = this._dirMtime(dir)
+      if (dirMtimeMs === cached.dirMtimeMs && now - cached.checkedAt < this.metaTtlMs) {
+        return this._touch(cached)
+      }
+      return this._rescan(cached, now)
+    }
+    const empty = {
+      sessionId,
+      dir,
+      names: [],
+      files: new Map(),
+      dirMtimeMs: null,
+      checkedAt: now,
+    }
+    return this._rescan(empty, now)
+  }
+
+  /**
+   * Re-list the directory and re-stat its files, reusing every entry whose
+   * signature still matches. Only new, rewritten, or previously unreadable
+   * files are read again.
+   * @param {object} session snapshot to refresh.
+   * @param {number} now current clock value.
+   * @returns {object} refreshed snapshot.
+   */
+  _rescan(session, now) {
+    const previous = session.files
+    let names
+    try {
+      names = this.io.readdirSync(session.dir)
+    } catch {
+      names = []
+    }
+    const files = new Map()
+    for (const name of names) {
+      const entry = this._readEntry(previous, session.dir, name)
+      if (entry !== null) files.set(name, entry)
+    }
+    session.names = names
+    session.files = files
+    session.dirMtimeMs = this._dirMtime(session.dir)
+    session.checkedAt = now
+    return this._touch(session)
+  }
+
+  /**
+   * Metadata for one file, reusing the previous entry when the stat signature
+   * is unchanged. Corrupt or half-written JSON is cached as "no metadata" so a
+   * broken file is not reparsed every step, yet a rewrite changes the
+   * signature and gets picked up.
+   * @param {Map<string, object>} previous old entries.
+   * @param {string} dir session directory.
+   * @param {string} name file name.
+   * @returns {{ sig: string, meta: object | null } | null} entry, or null when gone.
+   */
+  _readEntry(previous, dir, name) {
+    const file = join(dir, name)
+    let stat
+    try {
+      stat = this.io.statSync(file)
+    } catch {
+      return null
+    }
+    if (!stat.isFile()) return null
+    const sig = signatureOf(stat)
+    const known = previous.get(name)
+    if (known !== undefined && known.sig === sig) return known
+    let raw
+    try {
+      raw = this.io.readFileSync(file, 'utf8')
+    } catch {
+      return { sig, meta: null }
+    }
+    let parsed
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      return { sig, meta: null }
+    }
+    return { sig, meta: metadataOf(parsed, name) }
+  }
+
+  /** Directory mtime, or null when the directory does not exist. */
+  _dirMtime(dir) {
+    try {
+      return this.io.statSync(dir).mtimeMs
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * Record a just-written file in the already-warm snapshot, if there is one.
+   * A cold session is left cold: its next reader pays one scan, not an extra
+   * read on the write path.
+   * @param {string} sessionId owning session.
+   * @param {string} name file name.
+   * @param {object} record written record.
+   * @returns {void}
+   */
+  _remember(sessionId, name, record) {
+    const session = this._sessions.get(sessionId)
+    if (session === undefined) return
+    const file = join(session.dir, name)
+    let stat
+    try {
+      stat = this.io.statSync(file)
+    } catch {
+      this._sessions.delete(sessionId)
+      return
+    }
+    session.files.set(name, { sig: signatureOf(stat), meta: metadataOf(record, name) })
+    if (!session.names.includes(name)) session.names.push(name)
+    session.dirMtimeMs = this._dirMtime(session.dir)
+    session.checkedAt = this.clock()
+    this._touch(session)
+  }
+
+  /** Drop pruned files from the warm snapshot. */
+  _forget(dir, names) {
+    const gone = new Set(names)
+    for (const session of this._sessions.values()) {
+      if (session.dir !== dir) continue
+      for (const name of names) session.files.delete(name)
+      session.names = session.names.filter(name => !gone.has(name))
+      session.dirMtimeMs = this._dirMtime(dir)
+      session.checkedAt = this.clock()
+    }
+  }
+
+  /** Move one snapshot to the newest LRU position, evicting the oldest. */
+  _touch(session) {
+    this._sessions.delete(session.sessionId)
+    this._sessions.set(session.sessionId, session)
+    while (this._sessions.size > this.metaCacheLimit) {
+      const oldest = this._sessions.keys().next().value
+      this._sessions.delete(oldest)
+    }
+    return session
   }
 
   /**
@@ -70,35 +313,47 @@ export class OriginalStore {
    */
   save(record) {
     const target = this.pathFor(record.sessionId, record.id)
-    if (existsSync(target)) return { path: target, written: false }
-    writeAtomic(target, record)
+    if (this.io.existsSync(target)) return { path: target, written: false }
+    if (this.family === null) writeAtomic(target, record)
+    else writeAtomic(target, { ...record, family: this.family })
+    this._remember(record.sessionId, basename(target), record)
     return { path: target, written: true }
   }
 
   /**
-   * Read one original from the owning session first, then from any session.
-   * The fallback covers forked sessions, which inherit card text but not the
-   * parent's directory name.
+   * Read one original from the owning session first, then — only when the
+   * caller names a sharing family — from a session whose record carries that
+   * same family key.
+   *
+   * The old version scanned every session directory unconditionally, so a card
+   * id guessed or leaked from one project (`r7`, `r12`) could pull another
+   * project's command output into the window. Isolation is the default now;
+   * sharing has to be asked for and recorded at write time.
+   *
    * @param {string} sessionId preferred session.
    * @param {string} id card id.
+   * @param {{ family?: string | null }} [options] sharing key to honour.
    * @returns {{ record: object, path: string, crossSession: string | null } | null} the record.
    */
-  load(sessionId, id) {
+  load(sessionId, id, options = {}) {
     const preferred = this.pathFor(sessionId, id)
-    const local = readRecord(preferred)
+    const local = readRecord(preferred, this.io.readFileSync)
     if (local !== null) return { record: local, path: preferred, crossSession: null }
+    const family = typeof options.family === 'string' && options.family !== '' ? options.family : null
+    if (family === null) return null
     let entries
     try {
-      entries = readdirSync(this.root, { withFileTypes: true })
+      entries = this.io.readdirSync(this.root, { withFileTypes: true })
     } catch {
       return null
     }
     const want = `${safeSegment(id)}.json`
+    const own = safeSegment(sessionId)
     for (const entry of entries) {
-      if (!entry.isDirectory()) continue
+      if (!entry.isDirectory() || entry.name === own) continue
       const candidate = join(this.root, entry.name, want)
-      const record = readRecord(candidate)
-      if (record !== null) return { record, path: candidate, crossSession: entry.name }
+      const record = readRecord(candidate, this.io.readFileSync)
+      if (record !== null && record.family === family) return { record, path: candidate, crossSession: entry.name }
     }
     return null
   }
@@ -111,7 +366,7 @@ export class OriginalStore {
    * @returns {object | null} the record.
    */
   readLocal(sessionId, id) {
-    return readRecord(this.pathFor(sessionId, id))
+    return readRecord(this.pathFor(sessionId, id), this.io.readFileSync)
   }
 
   /**
@@ -134,6 +389,7 @@ export class OriginalStore {
       supersede: { ...(existing.supersede ?? {}), ...patch },
     }
     writeAtomic(this.pathFor(sessionId, id), merged)
+    this._remember(sessionId, `${safeSegment(id)}.json`, merged)
     return { record: merged, updated: true }
   }
 
@@ -163,28 +419,12 @@ export class OriginalStore {
    * @returns {{ id: string, kind: string, tool: string, chars: number, cardChars: number, at: number }[]} rows.
    */
   ledger(sessionId, limit = 200) {
-    const dir = join(this.root, safeSegment(sessionId))
-    let names
-    try {
-      names = readdirSync(dir)
-    } catch {
-      return []
-    }
+    const session = this._refresh(sessionId)
     const rows = []
-    for (const name of names.slice(-limit)) {
-      try {
-        const record = JSON.parse(readFileSync(join(dir, name), 'utf8'))
-        rows.push({
-          id: String(record.id ?? name.slice(0, -'.json'.length)),
-          kind: typeof record.kind === 'string' ? record.kind : 'tool',
-          tool: typeof record.tool === 'string' ? record.tool : '',
-          chars: Number(record.chars ?? 0),
-          cardChars: Number(record.cardChars ?? 0),
-          at: Number(record.at ?? 0),
-        })
-      } catch {
-        // A half-written record is not worth reporting; the next write fixes it.
-      }
+    for (const name of session.names.slice(-limit)) {
+      const entry = session.files.get(name)
+      if (entry === undefined || entry.meta === null) continue
+      rows.push({ ...entry.meta.row })
     }
     return rows.sort((left, right) => right.at - left.at)
   }
@@ -195,21 +435,15 @@ export class OriginalStore {
    * @returns {{ count: number, chars: number }} inventory.
    */
   inventory(sessionId) {
-    const dir = join(this.root, safeSegment(sessionId))
-    let names
-    try {
-      names = readdirSync(dir)
-    } catch {
-      return { count: 0, chars: 0 }
-    }
+    const session = this._refresh(sessionId)
     let count = 0
     let chars = 0
-    for (const name of names) {
+    for (const name of session.names) {
       if (!name.endsWith('.json')) continue
-      const record = readRecord(join(dir, name))
-      if (record === null) continue
+      const entry = session.files.get(name)
+      if (entry === undefined || entry.meta === null || !entry.meta.countsInventory) continue
       count++
-      chars += typeof record.chars === 'number' ? record.chars : 0
+      chars += entry.meta.inventoryChars
     }
     return { count, chars }
   }
@@ -220,11 +454,11 @@ export class OriginalStore {
    * @returns {number} number of deleted records.
    */
   prune(maxAgeMs) {
-    const cutoff = Date.now() - maxAgeMs
+    const cutoff = this.clock() - maxAgeMs
     let removed = 0
     let entries
     try {
-      entries = readdirSync(this.root, { withFileTypes: true })
+      entries = this.io.readdirSync(this.root, { withFileTypes: true })
     } catch {
       return 0
     }
@@ -233,22 +467,25 @@ export class OriginalStore {
       const dir = join(this.root, entry.name)
       let names
       try {
-        names = readdirSync(dir)
+        names = this.io.readdirSync(dir)
       } catch {
         continue
       }
+      const dead = []
       for (const name of names) {
         if (!name.endsWith('.json')) continue
         const file = join(dir, name)
         try {
-          if (statSync(file).mtimeMs < cutoff) {
+          if (this.io.statSync(file).mtimeMs < cutoff) {
             rmSync(file, { force: true })
+            dead.push(name)
             removed++
           }
         } catch {
           // A racing writer or a vanished file is not an error for a pruner.
         }
       }
+      if (dead.length > 0) this._forget(dir, dead)
     }
     return removed
   }
@@ -269,10 +506,10 @@ export function writeAtomic(target, value) {
   renameSync(temp, target)
 }
 
-function readRecord(file) {
+function readRecord(file, reader = readFileSync) {
   let raw
   try {
-    raw = readFileSync(file, 'utf8')
+    raw = reader(file, 'utf8')
   } catch {
     return null
   }

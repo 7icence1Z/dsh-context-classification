@@ -266,7 +266,7 @@ test('plugin: every tool output survives a JSON round-trip (lossless)', async (t
 
   assert.deepEqual(lost, [])
 })
-test('plugin: the pre-step hook archives L1 and anchors the summary that absorbs it', async (t) => {
+test('plugin: the pre-step hook archives L1 and leaves the checkpoint untouched', async (t) => {
   const { root } = withStore(t, {})
   const ctx = fakeContext()
   apply(ctx, { storeDir: root })
@@ -286,12 +286,18 @@ test('plugin: the pre-step hook archives L1 and anchors the summary that absorbs
 
   // Compaction removes the turn and leaves a checkpoint behind.
   session.nodes.splice(session.nodes.indexOf(0), 1)
-  session.pushUser('# Summary', { source: { kind: 'compact-checkpoint' } })
+  const checkpointEvent = session.pushUser('# Summary', { source: { kind: 'compact-checkpoint' } })
   await step(session)
 
-  const checkpoint = textOf(session.deriveEventMessage(session.eventAt(session.nodes[0])).content)
-  assert.match(checkpoint, /\[cc-l1-anchor\] 1 earlier user message\(s\)/)
-  assert.match(checkpoint, /u0/)
+  // The checkpoint is the harness's replacement event, owned by its
+  // compaction bracket; the pre-step must not rewrite it into a user copy.
+  assert.equal(session.eventAt(checkpointEvent.seq), checkpointEvent)
+  assert.equal(checkpointEvent.data.source.kind, 'compact-checkpoint')
+  assert.equal(
+    textOf(session.deriveEventMessage(session.eventAt(session.nodes[0])).content),
+    '# Summary',
+  )
+  assert.equal(session.events.some(event => event.surfaceOp !== undefined), false)
 
   // L1 anchors are separate from L3 cards: no tool output was touched here.
   const report = await tool('context_lanes').execute({}, exec(session))

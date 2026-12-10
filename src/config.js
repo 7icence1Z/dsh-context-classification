@@ -45,9 +45,9 @@ export const DEFAULTS = Object.freeze({
   l3BudgetShare: 40,
   /** A budget pass may not card a result unless it removes at least this much. */
   minStubSavings: 200,
-  /** Append a verbatim-recall anchor to compaction summaries; false leaves them untouched. */
+  /** Archive user messages for verbatim recall; compaction checkpoints remain untouched. */
   l1Anchors: true,
-  /** How many archived message ids one anchor line lists. */
+  /** Legacy anchor-list limit, retained for configuration compatibility. */
   l1AnchorMaxIds: 12,
   /** Skip a historical rewrite when it would re-prefill more than it saves. */
   cacheAware: true,

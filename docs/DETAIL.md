@@ -19,7 +19,7 @@ DSH 的会话是一条扁平的追加日志，外加一个可变的 surface。�
 | 层 | 是否改写 | 原因 |
 |---|---|---|
 | L1 用户意图 | 否 | 改写用户消息等于替用户改需求 |
-| L2 决策（摘要、检查点） | 否 | 由 harness 生成和拥有，插件只追加归档行 |
+| L2 决策（摘要、检查点） | 否 | 由 harness 生成和拥有，插件保留原生检查点 |
 | L3 工具输出 | 是 | 占比最大，且原文可复现 |
 | L3b 调用参数 | 否 | 体量小，是重建"模型当时做了什么"的依据 |
 | 助手正文、reasoning | 否 | 属于结论 |
@@ -171,6 +171,70 @@ SessionFormatError: compaction checkpoint has no matching compaction/start
 
 `src/anchors.js` 的锚定副本正好踩在这里：它在压缩结束后把检查点原文复制一份、尾部接上归档清单，复制时用了 `...found.event.data`，`source.kind` 一起被带了过去。于是每次压缩后的回合都可能留下一条窗口外的检查点。
 
-修法是复制时不再带 `source.kind`。代价是检查点节点从此不再是 checkpoint 类型：以后若要根据 `source.kind` 判断"压缩边界在哪"，必须改成按 surface 位置判断，不能按 kind 找上一条检查点。
+后来把副本改为 `source.kind: 'user'` 虽然避开了格式校验，却会让检查点失去原生身份，并把整段摘要在日志中再写一遍。聊天投影不再识别它为检查点，后续也可能将副本当用户原文归档。副本在模型表面替换旧摘要，不会同时保留两份正文；官方压缩按表面范围选择输入，不按该身份标记划定边界，因此重复压缩不能单由身份丢失解释。
 
-教训：任何 `...event.data` 的复制，先确认这条事件的身份字段搬到窗口外是否仍然成立。内容字段错了只是显示难看，身份字段错了整个会话打不开。
+当前不再追加或替换 checkpoint：`anchorSummaries` 保留为兼容入口但不写事件，用户原文归档独立进行。归档存在性检查只检查文件是否存在，不重新读取原文。历史副本仍保留在日志中；没有合法的原始边界信息时，不在压缩窗口外伪造 checkpoint 或截断用户消息。
+
+胶囊自动统计仅扫描模型表面，按会话合并重复请求；原文档案的手动报告使用有界元数据缓存。流式更新只标记刷新需求，不取消同一会话的有效响应。
+
+教训：事件身份字段必须与其合法生命周期一致；改变身份不能替代保留压缩边界。
+
+## 14. Trust boundaries
+
+The plugin is trusted code that writes into three places it does not own: the
+session log, the originals store, and the policy document. Each is bounded.
+
+**Recall isolation.** A record is written under the producing session's
+directory together with a `family` stamp. `OriginalStore.load` reads the local
+directory first; it will only look at a foreign directory when the caller names
+a family, and only accepts a record whose stamp matches. With
+`sharing.scope: none` (the default) another session cannot read the record even
+when it knows the id. The family read exists for subagents of one conversation,
+not for one project reaching into another.
+
+**Policy ownership.** `context_policy` is a model-facing tool, and a tool result
+the model reads can tell it to call that tool. Writes are therefore refused
+unless the document sets `tools.allowPolicyWrites`, and five keys stay
+unwritable in every configuration: `l1.anchors` and `l1.anchorMaxIds` (they
+decide whether user intent survives), `sharing.scope` (it decides whether
+sessions are isolated), and `subagents.allowCards` / `subagents.allowRecall`
+(they decide how far a child may reach). Sizes and budgets are separable from
+guarantees, so those are the only keys an enabled model may tune.
+
+**Same-speaker supersession.** `context_supersede` may tombstone an assistant
+statement from a later user turn, but a user message requires a later *user*
+message. Otherwise one injected assistant reply could tombstone "never push to
+main" and the model would then read the tombstone where the constraint was.
+
+**Bounded matching.** `grep` refuses a pattern above 200 characters and scans at
+most 1,000,000 code points, reporting the remainder as unscanned. The pattern is
+run with `new RegExp` in the main process; without these bounds a pathological
+expression over one long line would stall the turn with no way to interrupt it
+from inside the tool.
+
+**Path hygiene.** Session ids and card ids are reduced to `[A-Za-z0-9._-]`, capped
+at 120 characters, before becoming a path segment; records are re-validated as
+JSON on read, so a truncated or foreign file degrades to "not found" instead of
+an error mid-turn.
+
+**Inert report.** `report.html` embeds no script, font, or remote URL, and
+escapes every message-derived value. It is a file to open, not a page to run.
+
+**What is deliberately not bounded.** Originals are never deleted by the plugin,
+and `report.html` is only written when a tool asks for it. Disk use therefore
+tracks everything tools printed; pruning is the operator's call (`prune(maxAgeMs)`)
+rather than a background job that could erase evidence the model still cites.
+
+## 15. Coexistence with `dsh-context`
+
+`dsh-context` (0.92.0) registers no tools, no host commands, and writes no
+session events; it contributes three projections, one client input trigger
+(`/context`), and its own slots. Verified surface by surface, nothing collides:
+different tools, different command name (`/cc`), disjoint slot ids, disjoint
+projection keys, separate storage directories, and separate config namespaces.
+Its trigger answers `decline` for any input other than `context`, so `/cc`
+reaches the command registry. Its dashboard shows our tools as unattributed
+because its tool-to-package table is static — cosmetic only.
+
+Both plugins can rewrite nothing of each other's data: ours only replaces
+`tool/result` message content in the log, theirs only reads materialized state.

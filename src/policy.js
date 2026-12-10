@@ -42,7 +42,21 @@ export const POLICY_SCHEMA = Object.freeze({
   'recall.budgetChars': { type: 'int', min: 500, max: 200000, default: 20000 },
   'lanes.cacheAware': { type: 'bool', default: true },
   'lanes.cacheFactor': { type: 'int', min: 1, max: 50, default: 3 },
+  'tools.allowPolicyWrites': { type: 'bool', default: false },
 })
+
+/**
+ * Keys the model may never change, even when tool writes are enabled: each one
+ * weakens a guarantee (user-intent anchors, cross-session sharing, subagent
+ * containment) rather than tuning a size.
+ */
+export const MODEL_FORBIDDEN_KEYS = Object.freeze([
+  'l1.anchors',
+  'l1.anchorMaxIds',
+  'sharing.scope',
+  'subagents.allowCards',
+  'subagents.allowRecall',
+])
 
 /** Flatten the schema into `key -> default`. */
 export function policyDefaults() {
@@ -226,6 +240,7 @@ export function applyPolicy(config, values, explicit) {
     recallBudgetChars: pick('recall.budgetChars') ?? config.recallBudgetChars,
     cacheAware: pick('lanes.cacheAware') ?? config.cacheAware,
     cacheFactor: pick('lanes.cacheFactor') ?? config.cacheFactor,
+    allowPolicyWrites: pick('tools.allowPolicyWrites') ?? config.allowPolicyWrites ?? false,
   }
 }
 
@@ -247,6 +262,7 @@ export function valuesForConfig(config) {
     'recall.budgetChars': config.recallBudgetChars,
     'lanes.cacheAware': config.cacheAware,
     'lanes.cacheFactor': config.cacheFactor,
+    'tools.allowPolicyWrites': config.allowPolicyWrites ?? false,
   }
 }
 

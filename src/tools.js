@@ -11,7 +11,7 @@
 import { recallOriginal } from './recall.js'
 import { formatReport, measureSession } from './lanes.js'
 import { staleCandidates, supersede } from './supersede.js'
-import { POLICY_SCHEMA, applyPolicy, valuesForConfig, policyPath as policyPathOf, readPolicy, writePolicy } from './policy.js'
+import { POLICY_SCHEMA, MODEL_FORBIDDEN_KEYS, applyPolicy, valuesForConfig, policyPath as policyPathOf, readPolicy, writePolicy } from './policy.js'
 import { renderReportHtml } from './report.js'
 import { sessionScope, storeKeyFor } from './scope.js'
 
@@ -167,7 +167,8 @@ export function registerTools(ctx, { config, store, telemetry }) {
       if (sessionScope(session).isSubagent && live.allowSubagentRecall === false) {
         return lossless({ id: args?.id, found: false, note: 'policy: recall is disabled for subagents (subagents.allowRecall)' })
       }
-      return lossless(recallOriginal(store, live.storeKey, args, { budgetChars: live.recallBudgetChars }))
+      const family = live.policy?.['sharing.scope'] === 'family' ? live.storeKey : null
+      return lossless(recallOriginal(store, live.storeKey, args, { budgetChars: live.recallBudgetChars, family }))
     },
   })
 
@@ -390,7 +391,7 @@ export function registerTools(ctx, { config, store, telemetry }) {
       'Read or change how context classification behaves at runtime — how many cards a step may make, how big a card '
       + 'may be, the L3 lane budget, whether subagents may make cards, and whether subagents share the index. '
       + 'Call with no arguments to read; pass "set" to change keys; pass "reset" to put keys back to their defaults. '
-      + 'Changes apply from the next step and survive reloads. This is the same document a settings page edits.',
+      + 'Changes apply from the next step and survive reloads. Writes are disabled by default: the policy belongs to the person and may be edited on its settings page, while the guarantee keys (anchors, sharing scope, subagent containment) are never model-writable.',
     parameters: {
       type: 'object',
       properties: {
@@ -447,13 +448,39 @@ export function registerTools(ctx, { config, store, telemetry }) {
       }
       for (const key of args?.reset ?? []) patch[`reset.${key}`] = true
       const hasPatch = Object.keys(patch).length > 0
-      const write = hasPatch ? writePolicy(store.root, patch) : readPolicy(store.root)
-      const saved = hasPatch ? readPolicy(store.root) : write
+
+      // Policy is the person's document, not the model's. A tool result the
+      // model reads can ask it to "call context_policy", and the keys that
+      // matter most are the ones that weaken a guarantee: turning off user-
+      // intent anchors hides instructions, widening the sharing scope exposes
+      // other sessions, and relaxing subagent containment reaches into child
+      // transcripts. Writes are therefore off unless the policy file itself
+      // says otherwise, and even then the guarantee keys stay unwritable.
+      const current = readPolicy(store.root)
+      const effective = valuesForConfig(applyPolicy(config, current.values, current.explicit))
+      const rejected = []
+      let gated = patch
+      if (hasPatch) {
+        if (effective['tools.allowPolicyWrites'] !== true) {
+          for (const entry of Object.entries(patch)) rejected.push({ key: entry[0].replace(/^reset\./, ''), note: 'policy writes are disabled; the person edits the policy, not the model (set tools.allowPolicyWrites to enable)' })
+          gated = {}
+        } else {
+          gated = {}
+          for (const [key, value] of Object.entries(patch)) {
+            const bare = key.replace(/^reset\./, '')
+            if (MODEL_FORBIDDEN_KEYS.includes(bare)) rejected.push({ key: bare, note: 'this key changes a guarantee, so only the settings page may change it' })
+            else gated[key] = value
+          }
+        }
+      }
+      const wrote = Object.keys(gated).length > 0
+      const write = wrote ? writePolicy(store.root, gated) : readPolicy(store.root)
+      const saved = wrote ? readPolicy(store.root) : write
       return lossless({
-        ok: (write.rejected?.length ?? 0) === 0,
+        ok: rejected.length === 0,
         path: policyPathOf(store.root),
         changed: write.changed ?? [],
-        rejected: write.rejected ?? [],
+        rejected: [...rejected, ...(write.rejected ?? [])],
         values: valuesForConfig(applyPolicy(config, saved.values, saved.explicit)),
         explicit: saved.explicit,
         schema: POLICY_SCHEMA,

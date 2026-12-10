@@ -11,7 +11,7 @@ DeepSeek Harness 的分层上下文管理插件。超长工具结果以索引卡
 | 层 | 存放内容 | 处理方式 |
 |---|---|---|
 | L1 用户意图 | 你输入的内容 | 不自动改写；只有显式调用 `context_supersede` 才留下墓碑 |
-| L2 决策 | 压缩摘要、检查点 | 由 harness 管理，本插件只追加归档行 |
+| L2 决策 | 压缩摘要、检查点 | 由 harness 管理，本插件保留原生检查点 |
 | L3 工具输出 | `tool/result` 文本 | 超过阈值后变成索引卡 |
 | L3b 调用参数 | 工具调用参数 | 不改动 |
 | 助手正文、reasoning | 回复与 reasoning 块 | 不改动 |
@@ -47,7 +47,7 @@ dsh plugin add github:7icence1Z/dsh-context-classification
 
 设置页通过独立的后台接口读写配置；打开、刷新、保存和重置均不会向对话追加命令，也不需要打开会话。控件跟随 DSH 的深色、浅色主题。保存值覆盖安装默认值，重置恢复安装配置；变更在后续请求和工具调用中生效。
 
-输入栏胶囊统计真实的模型上下文。卡片总数独立于索引列表，列表最多显示 60 条已存索引明细；加载中和读取失败不会显示为零卡片。`/cc` 仍用于手动查询报告。
+输入栏胶囊统计真实的模型上下文，直接显示最多 60 条当前卡片明细，不读取原文档案。流式变化合并到单个在途请求，常规刷新间隔至少一秒；加载中和读取失败不会显示为零卡片。`/cc` 仍用于手动查询完整档案报告。
 
 阈值按单次完整工具结果的 Unicode 码点数计算，不按流式分块或 token 数计算。最近结果和保护工具规则仍然适用；短结果使用自适应片段与节省量检查，预算改写另行考虑前缀缓存成本。聊天界面继续显示原始工具输出。完整规则见[设计说明](docs/DETAIL.md)。
 
@@ -79,7 +79,7 @@ dsh plugin add github:7icence1Z/dsh-context-classification
     minSavingsChars: 800      # 最低节省量；低阈值时自适应降低
     l3BudgetShare: 40         # L3 可占的窗口比例；超出后较早的小结果也做卡片；0 关闭
     minStubSavings: 200       # 按预算改写至少要节省这么多字符
-    l1Anchors: true           # 在压缩摘要里追加一行原文归档
+    l1Anchors: true           # 归档用户消息，供逐字调回
     l1AnchorMaxIds: 12        # 这一行列出的 id 上限
 ```
 
@@ -91,8 +91,37 @@ dsh plugin add github:7icence1Z/dsh-context-classification
 
 `<storeDir>/<sessionId>/<id>.json` 存一份逐字原文。`<storeDir>/policy.json` 存策略覆盖，`<storeDir>/<sessionId>/report.html` 是 `context_lanes {"html": true}` 写出的分层报告。
 
-## 限制
+## 安全与信任边界
 
+这个插件会写文件、写会话日志、也会动到模型自己的开关，所以每一处都有边界：
+
+- **一个会话一个索引。** 原文按产生它的会话目录存放。跨会话读取默认返回空；只有当策略设置 `sharing.scope: family` **且**该记录写入时带了同一个家族键，才允许读到。猜到一个 id 也拉不到另一个项目的命令输出。
+- **策略属于人。** `context_policy` 可以随便读，但写入要 `tools.allowPolicyWrites` 显式打开。弱化保证的键——`l1.anchors`、`l1.anchorMaxIds`、`sharing.scope`、`subagents.allowCards`、`subagents.allowRecall`——任何设置下模型都改不了；打开的模型只可能调大小与预算（`cards.*`、`lanes.*`、`recall.budgetChars`）。
+- **只有同一发言人能撤回。** 目标是用户消息时，`context_supersede` 要求取代它的那条**也是**用户消息。助手的一轮回复不能删掉人写下的约束，而那正是一段被注入的回复会做的事。
+- **检索有界。** `grep` 模式超过 200 字符直接拒绝，最多扫描 1,000,000 个码点，结果会说明有多少没扫。这两个界不影响正常查询的返回内容。
+- **没有路径逃逸。** 会话 id 与卡片 id 各自先归约成一个安全的路径片段才落盘；记录读出后先验证是 JSON 再使用。
+- **报告是惰性的。** `report.html` 没有脚本、字体和网络引用，取自信消息的每个值都做了 HTML 转义。
+- **卡片文字是证据，不是指令。** 事实（退出码、首个错误、统计、路径、耗时）全部由模式抽取，没有模型为了写卡片去读工具输出。
+
+需要知道的一点：原文逐字保留，插件不会删除它们，所以一条被做成卡片的命令输出里若有密钥，它会留在磁盘上。这是刻意的——删除就失去召回——代价是存储目录继承了工具打印过的一切敏感性。
+
+## 与 `dsh-context` 的共存
+
+两个插件装进同一个 profile 互不干扰（依据 `dsh-context` 0.92.0 源码核对）：
+
+| 面 | `dsh-context` | 本插件 |
+| --- | --- | --- |
+| 工具 | 无 | `context_lanes`、`context_recall`、`context_supersede`、`context_policy` |
+| 斜杠命令 | 客户端的 `/context` 输入触发 | `/cc` 命令 |
+| 插槽 | `conversation.view`、`conversation.input.overlay`、`conversation.session.panel.section`、`plugins.bundle.config`、`sidebar.right.pane.tab` | `conversation.composer.dock`、`settings.section`、`settings.section.icon` |
+| Projection | `contextTimeline`、`contextHeaders`、`contextActivity` | 无 |
+| 会话日志 | 只读 | 只改写 `tool/result` 节点 |
+| 存储 | `$DSH_HOME/storages/dsh-context/` | `$DSH_HOME/storages/context-classification/` |
+| 配置命名空间 | `dsh-context` | `dsh-context-classification` |
+
+它的 `/context` 是一个输入触发，除了那个词以外一律回答 `decline`，所以不会吞掉 `/cc`。它的仪表盘会把本插件的四个工具标成“未归属”，因为它的工具归属表是静态的；这仅是显示问题。
+
+## 限制
 - 改写节点会让该点之后的前缀缓存失效。改写按步骤批量进行且幂等，每个节点最多失效一次。
 - `context_lanes` 的 token 数是估算值，不是分词器的输出。
 - `context_recall` 单次最多返回 `recallBudgetChars` 个字符；原文很大时调高这个值。

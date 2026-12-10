@@ -14,6 +14,12 @@ import { codePointLength, sliceCodePoints } from './text.js'
 /** Maximum matching lines one grep may return. */
 export const MAX_GREP_MATCHES = 200
 
+/** Maximum pattern length: a longer pattern is a ReDoS risk, not a query. */
+export const MAX_PATTERN_CHARS = 200
+
+/** Maximum characters one grep may scan; the rest is reported as unscanned. */
+export const MAX_SCAN_CHARS = 1_000_000
+
 /**
  * @typedef {object} RecallRequest
  * @property {string} id card id, e.g. `r4213`.
@@ -49,7 +55,10 @@ function clampInt(value, fallback, min, max) {
  * @param {import('./store.js').OriginalStore} store originals store.
  * @param {string} sessionId current session id.
  * @param {RecallRequest} request caller request.
- * @param {{ budgetChars: number }} limits resolved plugin limits.
+ * @param {{ budgetChars: number, family?: string | null }} limits resolved plugin limits.
+ *   `family` is present only when the policy shares one index across a
+ *   conversation and its subagents; without it a lookup stays inside the
+ *   calling session's own directory.
  * @returns {RecallResult} the recall outcome.
  */
 export function recallOriginal(store, sessionId, request, limits) {
@@ -58,12 +67,12 @@ export function recallOriginal(store, sessionId, request, limits) {
   if (parseCardId(id) === undefined) {
     return { id, found: false, note: `"${id}" is not a card id; copy it from a card line "[cc-card r4213]"` }
   }
-  const hit = store.load(sessionId, id)
+  const hit = store.load(sessionId, id, { family: limits.family ?? null })
   if (hit === null) {
     return {
       id,
       found: false,
-      note: 'no stored original for this id in this or any other session; it was never elided, or its store was pruned',
+      note: 'no stored original for this id in this session; it was never elided, or its store was pruned',
     }
   }
   const record = hit.record
@@ -92,7 +101,15 @@ export function recallOriginal(store, sessionId, request, limits) {
     const wanted = clampInt(request.maxMatches, 40, 1, MAX_GREP_MATCHES)
     let used = 0
     let truncated = false
-    const lines = fullText.split('\n')
+    // A pattern supplied by the model runs in this process: bound both the
+    // pattern and the text it is applied to, so one pathological regexp cannot
+    // freeze a turn.
+    if (pattern.length > MAX_PATTERN_CHARS) {
+      return { id, found: true, tool: record.tool, kind, chars, lines: record.lines, matches: [], truncated: true, source,
+        note: `pattern is ${pattern.length} characters; the limit is ${MAX_PATTERN_CHARS}` }
+    }
+    const scanned = fullText.length > MAX_SCAN_CHARS ? fullText.slice(0, MAX_SCAN_CHARS) : fullText
+    const lines = scanned.split('\n')
     for (let index = 0; index < lines.length; index++) {
       const line = lines[index]
       const hitLine = matcher === null ? line.toLowerCase().includes(needle) : matcher.test(line)
@@ -113,7 +130,8 @@ export function recallOriginal(store, sessionId, request, limits) {
       matches,
       truncated,
       source,
-      note: literal ? 'pattern was not a valid regular expression; matched as literal text' : undefined,
+      note: [literal ? 'pattern was not a valid regular expression; matched as literal text' : undefined,
+        fullText.length > MAX_SCAN_CHARS ? `scanned the first ${MAX_SCAN_CHARS} of ${chars} code points` : undefined].filter(Boolean).join('; ') || undefined,
     }
   }
 

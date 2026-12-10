@@ -86,6 +86,36 @@ test('settings: patch codec validates flat JSON and does not mutate inputs', () 
   }
 })
 
+test('settings: repeated status calls reuse a snapshot and mutations invalidate it', t => {
+  const root = mkdtempSync(join(tmpdir(), 'cc-status-cache-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const store = new OriginalStore(root).ensure()
+  const config = resolveConfig({ thresholdChars: 2048, headChars: 300, tailChars: 200, keepRecentResults: 0 })
+  const session = new FakeSession('status-cache')
+  session.pushUser('inspect')
+  let inventoryReads = 0
+  const inventory = store.inventory.bind(store)
+  store.ledger = () => { throw new Error('automatic status must not scan archived records') }
+  store.inventory = (...args) => { inventoryReads++; return inventory(...args) }
+  const service = registerSettings({
+    provide() {}, typert: { register() {} }, sessions: { get: () => session },
+  }, { config, store })
+  const first = service.status(session.id)
+  for (let i = 0; i < 20; i++) assert.equal(service.status(session.id), first)
+  assert.equal(inventoryReads, 0, 'automatic UI reads never scan original archives')
+  session.pushTool('pwsh', 'cache-call', 'a'.repeat(12000))
+  const landed = applyPass(session, config, store)
+  assert.equal(landed.landed.length, 1)
+  const updated = service.status(session.id)
+  assert.notEqual(updated, first)
+  assert.equal(updated.cardNodes, 1)
+  assert.equal(inventoryReads, 0)
+  service.update({ 'cards.maxPerStep': 0 })
+  const saved = service.status(session.id)
+  assert.notEqual(saved, updated)
+  assert.equal(saved.values['cards.maxPerStep'], 0)
+})
+
 test('settings: status reads actual carded surfaces and keeps sessions isolated without commands', t => {
   const root = mkdtempSync(join(tmpdir(), 'cc-status-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))

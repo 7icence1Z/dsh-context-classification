@@ -1106,13 +1106,16 @@ test('settings: Save remains busy until the saved snapshot has been read back', 
   assert.equal(rowButton(world.settings, 'cards.maxPerStep', 'Save').props.disabled, true, 'saved input is clean')
 })
 
-function mountDockWorld() {
+function mountDockWorld(options = {}) {
   const renderer = createHookRenderer()
   const calls = []
   const timers = new Map()
   let timerId = 0
   let commands = 0
+  let nowMs = 1000000
   let nodes = [{ kind: 'tool', content: 'GUI raw output with no card markers' }]
+  const unstableChat = options.unstableChat === true
+  const clock = { now() { return nowMs } }
   const api = { status(id) {
     const gate = deferredRead()
     calls.push({ id, gate })
@@ -1121,8 +1124,9 @@ function mountDockWorld() {
   const remote = { async $mount() {} }
   const { exports } = loadClientInVm(renderer.React, null, { globals: {
     document: { getElementById() { return {} }, addEventListener() {}, removeEventListener() {} },
-    setTimeout(fn, ms) { const id = ++timerId; timers.set(id, { fn, ms }); return id },
+    setTimeout(fn, ms) { const id = ++timerId; timers.set(id, { fn, ms, due: nowMs + (ms || 0) }); return id },
     clearTimeout(id) { timers.delete(id) },
+    Date: clock,
   } })
   let Dock
   exports.apply({
@@ -1140,14 +1144,26 @@ function mountDockWorld() {
     },
   })
   function render(sessionId = 'one') {
-    renderer.render(renderer.React.createElement(Dock, { sessionId, useChat: select => select({ legacy: { nodes } }) }))
+    const chat = unstableChat ? nodes.slice() : nodes
+    renderer.render(renderer.React.createElement(Dock, { sessionId, useChat: select => select({ legacy: { nodes: chat } }) }))
+  }
+  function runDueTimers() {
+    for (let round = 0; round < 100; round++) {
+      const due = [...timers.entries()].filter(([, timer]) => timer.due <= nowMs)
+      if (due.length === 0) return
+      due.sort((left, right) => left[1].due - right[1].due)
+      due.forEach(([id, timer]) => { timers.delete(id); timer.fn() })
+      renderer.flush()
+    }
   }
   assert.equal(typeof Dock, 'function', 'composer Dock was registered')
   render()
   return { renderer, calls, render, get commands() { return commands },
     updateNodes(value) { nodes = value; render() },
+    advance(ms) { nowMs += ms; runDueTimers() },
     fireTimers() { const pending = [...timers.values()]; timers.clear(); pending.forEach(timer => timer.fn()); renderer.flush() },
     get timers() { return [...timers.values()] },
+    get now() { return nowMs },
   }
 }
 
@@ -1195,9 +1211,9 @@ test('dock: Host total 233 wins over raw GUI output and the 60-entry ledger', as
   assert.equal(world.commands, 0)
   world.updateNodes([{ kind: 'tool', content: 'more raw GUI output' }])
   await drainDock(world)
-  assert.equal(world.calls.length, 2, 'GUI updates are debounced')
-  assert.ok(world.timers.some(timer => timer.ms === 200))
-  world.fireTimers()
+  assert.equal(world.calls.length, 2, 'GUI updates are throttled')
+  assert.ok(world.timers.some(timer => timer.ms === 1000))
+  world.advance(1000)
   await drainDock(world)
   assert.equal(world.calls.length, 3)
   world.renderer.unmount()
@@ -1235,4 +1251,192 @@ test('dock: status failures show an error rather than an empty-card claim', asyn
   assert.doesNotMatch(text, /No index cards|尚未写入卡片|0 cards/)
   assert.equal(world.commands, 0)
   world.renderer.unmount()
+})
+
+test('dock: continuous chat activity never starves the fixed status read', async () => {
+  const world = mountDockWorld()
+  await drainDock(world)
+  world.calls[0].gate.resolve({ ok: true, value: dockSnapshot() })
+  await drainDock(world)
+
+  world.updateNodes([{ kind: 'assistant', id: 'a1', content: 'a', running: true }])
+  const due = world.timers.find(timer => timer.ms === 1000)
+  assert.ok(due, 'activity schedules a 1000ms read')
+  world.advance(400)
+  world.updateNodes([{ kind: 'assistant', id: 'a1', content: 'ab', running: true }])
+  world.advance(400)
+  world.updateNodes([{ kind: 'assistant', id: 'a1', content: 'abc', running: true }])
+  assert.equal(world.calls.length, 1, 'no read inside the throttle window')
+  assert.equal(world.timers.length, 1, 'chunks never add a second pending timer')
+  assert.equal(world.timers[0].due, due.due, 'chunks never push the pending deadline back')
+
+  world.advance(200)
+  await drainDock(world)
+  assert.equal(world.calls.length, 2, 'the fixed deadline fires while the stream keeps running')
+  world.calls[1].gate.resolve({ ok: true, value: dockSnapshot(17) })
+  await drainDock(world)
+  assert.match(textContent(dockButton(world)), /17/)
+})
+
+test('dock: at most one status read is in flight and a dirty read follows once', async () => {
+  const world = mountDockWorld()
+  await drainDock(world)
+  assert.equal(world.calls.length, 1)
+
+  world.updateNodes([{ kind: 'assistant', id: 'a1', content: 'a', running: true }])
+  world.advance(1000)
+  await drainDock(world)
+  assert.equal(world.calls.length, 1, 'a timer cannot open a parallel read')
+  world.updateNodes([{ kind: 'assistant', id: 'a1', content: 'ab', running: true }])
+  world.updateNodes([{ kind: 'assistant', id: 'a1', content: 'abc', running: true }])
+  world.advance(3000)
+  await drainDock(world)
+  assert.equal(world.calls.length, 1, 'queued activity stays behind the in-flight read')
+
+  world.calls[0].gate.resolve({ ok: true, value: dockSnapshot() })
+  await drainDock(world)
+  assert.equal(world.calls.length, 2, 'the merged dirty flag starts exactly one follow-up')
+  world.calls[1].gate.resolve({ ok: true, value: dockSnapshot() })
+  await drainDock(world)
+  assert.equal(world.calls.length, 2, 'a clean follow-up schedules nothing more')
+})
+
+test('dock: growing tail block text and outcome flips are O(1) activity', async () => {
+  const world = mountDockWorld()
+  await drainDock(world)
+  world.calls[0].gate.resolve({ ok: true, value: dockSnapshot() })
+  await drainDock(world)
+
+  const block = { type: 'text', text: 'a' }
+  const node = { kind: 'assistant', id: 'a1', content: [block], outcome: 'running' }
+  world.updateNodes([node])
+  world.advance(1000)
+  await drainDock(world)
+  assert.equal(world.calls.length, 2)
+  world.calls[1].gate.resolve({ ok: true, value: dockSnapshot(17) })
+  await drainDock(world)
+
+  block.text = 'abc' // same content-array length, bigger tail block text
+  world.updateNodes([node])
+  assert.equal(world.timers.length, 1, 'tail block text growth schedules a throttled read')
+  world.advance(1000)
+  await drainDock(world)
+  assert.equal(world.calls.length, 3, 'the grown tail text reaches the Host read')
+  world.calls[2].gate.resolve({ ok: true, value: dockSnapshot(18) })
+  await drainDock(world)
+
+  node.content = [{ text: { text: 'nested' } }] // nb: block.text.text length
+  node.outcome = 'done'
+  world.updateNodes([node])
+  assert.equal(world.timers.length, 1, 'nested text and an outcome flip are activity')
+  world.advance(1000)
+  await drainDock(world)
+  assert.equal(world.calls.length, 4)
+  world.calls[3].gate.resolve({ ok: true, value: dockSnapshot(19) })
+  await drainDock(world)
+
+  node.content = [{ argsRaw: '{"x":1}' }] // tail argsRaw length
+  world.updateNodes([node])
+  assert.equal(world.timers.length, 1, 'tail argsRaw growth is activity')
+  world.advance(1000)
+  await drainDock(world)
+  assert.equal(world.calls.length, 5)
+  world.calls[4].gate.resolve({ ok: true, value: dockSnapshot(20) })
+  await drainDock(world)
+})
+
+test('dock: fixed-length blocks arrays and object outcomes are real activity', async () => {
+  const world = mountDockWorld()
+  await drainDock(world)
+  world.calls[0].gate.resolve({ ok: true, value: dockSnapshot() })
+  await drainDock(world)
+
+  const block = { type: 'text', text: 'a' }
+  const node = { kind: 'assistant', id: 'a2', blocks: [block], outcome: { kind: 'running' } }
+  world.updateNodes([node])
+  world.advance(1000)
+  await drainDock(world)
+  assert.equal(world.calls.length, 2)
+  world.calls[1].gate.resolve({ ok: true, value: dockSnapshot(17) })
+  await drainDock(world)
+
+  block.text = 'abcd' // the blocks array keeps its length; only its tail text grows
+  world.updateNodes([node])
+  assert.equal(world.timers.length, 1, 'the tail blocks entry grows in place')
+  world.advance(1000)
+  await drainDock(world)
+  assert.equal(world.calls.length, 3, 'tail blocks text reaches the Host read')
+  world.calls[2].gate.resolve({ ok: true, value: dockSnapshot(18) })
+  await drainDock(world)
+
+  node.outcome = { kind: 'success' } // real Chat command outcome object
+  world.updateNodes([node])
+  assert.equal(world.timers.length, 1, 'outcome.kind change is activity')
+  world.advance(1000)
+  await drainDock(world)
+  assert.equal(world.calls.length, 4)
+  world.calls[3].gate.resolve({ ok: true, value: dockSnapshot(19) })
+  await drainDock(world)
+})
+
+test('dock: its own status rerenders never trigger another read', async () => {
+  const world = mountDockWorld({ unstableChat: true })
+  await drainDock(world)
+  assert.equal(world.calls.length, 1)
+  assert.equal(world.timers.length, 0, 'mount does not leave a poll timer')
+
+  world.calls[0].gate.resolve({ ok: true, value: dockSnapshot() })
+  await drainDock(world)
+  assert.equal(world.calls.length, 1, 'a fresh chat array identity is not activity')
+  assert.equal(world.timers.length, 0, 'no dirty state means no polling')
+  assert.match(textContent(dockButton(world)), /233/)
+})
+
+test('dock: the final update of a stopped stream is read on the pending deadline', async () => {
+  const world = mountDockWorld()
+  await drainDock(world)
+  world.calls[0].gate.resolve({ ok: true, value: dockSnapshot() })
+  await drainDock(world)
+
+  world.updateNodes([{ kind: 'assistant', id: 'a1', content: 'partial', running: true }])
+  world.advance(500)
+  world.updateNodes([{ kind: 'assistant', id: 'a1', content: 'partial final', running: false }])
+  world.advance(500)
+  await drainDock(world)
+  assert.equal(world.calls.length, 2, 'the fixed deadline still reads after the stream stops')
+  world.calls[1].gate.resolve({ ok: true, value: dockSnapshot(17) })
+  await drainDock(world)
+  assert.match(textContent(dockButton(world)), /17/)
+})
+
+test('dock: opening during an in-flight read gets one follow-up, not a parallel read', async () => {
+  const world = mountDockWorld()
+  await drainDock(world)
+  assert.equal(world.calls.length, 1)
+
+  dockButton(world).props.onClick()
+  world.renderer.flush()
+  assert.equal(world.calls.length, 1, 'opening never opens a second parallel read')
+  world.calls[0].gate.resolve({ ok: true, value: dockSnapshot() })
+  await drainDock(world)
+  assert.equal(world.calls.length, 2, 'opening follows up once after the in-flight read')
+  world.calls[1].gate.resolve({ ok: true, value: dockSnapshot() })
+  await drainDock(world)
+})
+
+test('dock: unmount clears the pending status read and starts no further work', async () => {
+  const world = mountDockWorld()
+  await drainDock(world)
+  assert.equal(world.calls.length, 1)
+  world.calls[0].gate.resolve({ ok: true, value: dockSnapshot() })
+  await drainDock(world)
+
+  world.updateNodes([{ kind: 'assistant', id: 'a1', content: 'a', running: true }])
+  assert.equal(world.timers.length, 1, 'chat activity leaves one pending read')
+  world.renderer.unmount()
+  assert.equal(world.timers.length, 0, 'unmount clears the pending read')
+  world.advance(3000)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(world.calls.length, 1, 'an unmounted Dock never reads again')
+  assert.equal(world.commands, 0)
 })

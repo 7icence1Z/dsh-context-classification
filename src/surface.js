@@ -11,6 +11,7 @@
  * @module dsh-context-classification/surface
  */
 
+import { familyRoot } from './scope.js'
 import { CARD_OVERHEAD_CHARS } from './config.js'
 import { buildCard, cardId, isCardText } from './cards.js'
 import { codePointLength, lineCount, textOf } from './text.js'
@@ -209,6 +210,9 @@ export function applyPass(session, config, store, clock = { now: () => Date.now(
       // through the store's directory scan, but two logs can reuse the same seq,
       // and a seq-only name in one shared directory would overwrite silently.
       sessionId: String(session.id),
+      // Stamped so a family read can prove the record came from its lineage;
+      // without it the record stays readable by its own session only.
+      family: familyRoot(store.root, session),
       seq,
       callId: message.toolCallId ?? message.source?.callId ?? '',
       tool,

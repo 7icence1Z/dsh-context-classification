@@ -122,6 +122,7 @@ export function measureSession(session) {
   let totalTokens = 0
   let nodes = 0
   let cardNodes = 0
+  const surfaceCards = []
   let tombstoneNodes = 0
   // "summary" is a catch-all for user-role messages the harness wrote itself. A
   // compaction checkpoint is one of those, but so are goal rounds, schedule
@@ -159,7 +160,18 @@ export function measureSession(session) {
       messageChars += chars
       if (chars > primaryChars) { primaryChars = chars; primary = lane }
     }
-    if (primary === 'cards') cardNodes++
+    if (primary === 'cards') {
+      cardNodes++
+      const header = textOf(message.content).split('\n', 1)[0]
+      const match = /^\[cc-card\s+([^\s\]·]+)[^\]]*\]\s*(.*)$/.exec(header)
+      const original = /([\d,]+)\s+chars/.exec(header)
+      surfaceCards.push({
+        id: match?.[1] ?? String(seq),
+        tool: match?.[2]?.split(/\s+output\b/, 1)[0] ?? '',
+        chars: original ? Number(original[1].replaceAll(',', '')) : messageChars,
+        cardChars: messageChars,
+      })
+    }
     if (primary === 'summary') {
       const kind = sourceKind ?? 'unknown'
       const entry = sourceKinds.get(kind) ?? { nodes: 0, chars: 0 }
@@ -183,7 +195,7 @@ export function measureSession(session) {
   const summaryKinds = [...sourceKinds.entries()]
     .map(([kind, entry]) => ({ kind, nodes: entry.nodes, chars: entry.chars }))
     .sort((a, b) => b.chars - a.chars)
-  return { lanes, totalChars, totalTokens, nodes, cardNodes, tombstoneNodes, summaryKinds }
+  return { lanes, totalChars, totalTokens, nodes, cardNodes, tombstoneNodes, summaryKinds, surfaceCards: surfaceCards.slice(-60).reverse() }
 }
 
 /**

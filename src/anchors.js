@@ -5,19 +5,18 @@
  * Compaction is the one loss this plugin cannot undo by rewriting a tool result:
  * the checkpoint message is produced by the harness, and the turns it absorbed
  * leave the surface. What is still possible is to make the loss *reversible*:
+ * archive every L1 message verbatim while it is still on the surface, so a later
+ * `context_recall` can hand the original text back by id.
  *
- * 1. Archive every L1 message verbatim while it is still on the surface.
- * 2. When a checkpoint appears, append one line naming the archived ids that the
- *    checkpoint absorbed. The model can then read any of them back with
- *    `context_recall` instead of trusting only the summary's paraphrase.
- *
- * The checkpoint text itself is never changed — the anchor is appended after it,
- * marked, and idempotent, so a summary stays a summary and the addition is
- * visible, small, and attributable.
+ * The checkpoint itself is never rewritten (see {@link anchorSummaries}): the
+ * harness owns that node's identity, and a late copy outside the compaction
+ * bracket both duplicates its text in the log and destroys the identity the
+ * session format and clients key on.
  *
  * @module dsh-context-classification/anchors
  */
 
+import { familyRoot } from './scope.js'
 import { cardId } from './cards.js'
 import { codePointLength, lineCount, textOf } from './text.js'
 
@@ -76,7 +75,7 @@ export function archiveIntent(session, store, clock = { now: () => Date.now() },
     if (String(found.text ?? '').includes(ANCHOR_MARK)) continue
     if (found.sourceKind !== undefined && found.sourceKind !== 'user') continue
     const id = cardId(found.seq, 'u')
-    if (store.readLocal(sessionId, id) !== null) continue
+    if (store.hasLocal(sessionId, id)) continue
     store.save({
       id,
       sessionId,
@@ -97,50 +96,32 @@ export function archiveIntent(session, store, clock = { now: () => Date.now() },
 }
 
 /**
- * Append the anchor line to every checkpoint that does not carry one yet.
- * @param {object} session live session.
+ * Compaction checkpoints are reported, never rewritten.
+ *
+ * A settled checkpoint is a *replacement* event owned by the
+ * `compaction/start..end` bracket that produced it: `dsh-session-format` only
+ * admits a `compact-checkpoint` replacement while that bracket is open, and
+ * `dsh-client-ui-chat` identifies checkpoints through
+ * `isCompactionCheckpoint` (replacement + `source.kind === 'compact-checkpoint'`).
+ * The previous implementation appended a second, user-source replacement of the
+ * same node: the log kept the whole checkpoint twice and the surface lost the
+ * only node downstream checkpoint consumers recognise. The identity cannot be
+ * given back later — a checkpoint replacement outside its bracket is invalid —
+ * so the only safe behaviour is to leave the harness's own node alone.
+ *
+ * Archiving is unaffected: {@link archiveIntent} stores every pre-compaction L1
+ * message verbatim, and its id is still reachable through `context_recall`.
+ *
+ * @param {object} session live session (read for compatibility; never written).
  * @param {import('./store.js').OriginalStore} store originals store.
  * @param {ReturnType<import('./config.js').resolveConfig>} config resolved config.
- * @returns {{ seq: number, ids: string[] }[]} anchors added by this call.
+ * @returns {{ seq: number, ids: string[] }[]} always empty: no surface event is
+ *   appended for a checkpoint.
  */
 export function anchorSummaries(session, store, config, key = String(session.id)) {
-  const sessionId = String(key)
-  const messages = surfaceMessages(session)
-  const onSurface = new Set(messages.map(found => cardId(found.seq, 'u')))
-  const archived = store
-    .ids(sessionId)
-    .filter(id => /^u\d+$/.test(id))
-    .sort((left, right) => Number(left.slice(1)) - Number(right.slice(1)))
-  if (archived.length === 0) return []
-
-  const anchored = []
-  for (const found of messages) {
-    if (found.sourceKind !== 'compact-checkpoint') continue
-    if (found.text.includes(ANCHOR_MARK)) continue
-    const ids = archived
-      .filter(id => !onSurface.has(id) && Number(id.slice(1)) < found.seq)
-      .slice(-config.l1AnchorMaxIds)
-    if (ids.length === 0) continue
-    const line = `${ANCHOR_MARK} ${ids.length} earlier user message(s) are archived verbatim — `
-      + `read any with context_recall {"id": "<id>"}: ${ids.join(', ')}`
-    const rich = Array.isArray(found.event.data?.content)
-      ? found.event.data.content.filter(block => block?.type !== 'text')
-      : []
-    session.append(
-      'user/message',
-      {
-        ...found.event.data,
-        // The anchor is appended long after the compaction transaction closed, so
-        // it must not keep the checkpoint source: the session format only accepts
-        // a `compact-checkpoint` message inside its own compaction/start..end
-        // window, and a late copy makes the whole log unloadable
-        // ("compaction checkpoint has no matching compaction/start").
-        source: { kind: 'user' },
-        content: [{ type: 'text', text: `${found.text}\n\n${line}` }, ...rich],
-      },
-      { surfaceOp: { op: 'replace', startSeq: found.seq, endSeq: found.seq }, sourceEventSeqs: [found.seq] },
-    )
-    anchored.push({ seq: found.seq, ids })
-  }
-  return anchored
+  void session
+  void store
+  void config
+  void key
+  return []
 }

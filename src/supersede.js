@@ -28,6 +28,7 @@
  * @module dsh-context-classification/supersede
  */
 
+import { familyRoot } from './scope.js'
 import { PREFIX_BY_TYPE, buildTombstoneCard, cardId, gist, isCardText, parseCardId } from './cards.js'
 import { codePointLength, textOf } from './text.js'
 
@@ -158,7 +159,6 @@ export function supersede(session, config, store, request, clock = { now: () => 
   const byNode = nodeAt(session, bySeq)
   if (byNode === undefined) return refuse(`no surface node at seq ${bySeq} (it may have been carded; quote a message that is still in force)`)
   if (bySeq <= targetSeq) return refuse('`by` must be a later message than the one it supersedes')
-  if (bySeq <= targetSeq) return refuse('`by` must be a later message than the one it supersedes')
   if (!SUPERSEDABLE.has(target.event.type)) {
     return refuse(`only user and assistant messages can be tombstoned; seq ${targetSeq} is ${target.event.type}`)
   }
@@ -172,6 +172,14 @@ export function supersede(session, config, store, request, clock = { now: () => 
   const byMessage = messageOf(byNode.event)
   const byText = textOf(byMessage?.content)
   if (byText.trim() === '') return refuse(`seq ${bySeq} has no text to quote as the statement now in force`)
+
+  // Only a later statement by the same speaker can retract an earlier one. An
+  // assistant reply superseding a user instruction would let a prompt-injected
+  // turn delete a constraint the person actually set ("never push"), and the
+  // tombstone is what the model would then read in its place.
+  if (target.event.type === 'user/message' && byNode.event.type !== 'user/message') {
+    return refuse(`seq ${targetSeq} is a user message; only a later user message can supersede it, and seq ${bySeq} is ${byNode.event.type}`)
+  }
 
   const scope = typeof request.scope === 'string' ? request.scope.trim() : ''
   const kind = scope === '' ? 'superseded' : 'narrowed'
@@ -217,6 +225,7 @@ export function supersede(session, config, store, request, clock = { now: () => 
     store.save({
       id: targetId,
       sessionId: String(session.id),
+      family: familyRoot(store.root, session),
       seq: targetSeq,
       kind: role,
       role: targetMessage.role,
