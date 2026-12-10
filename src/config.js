@@ -45,6 +45,19 @@ export const DEFAULTS = Object.freeze({
   l3BudgetShare: 40,
   /** A budget pass may not card a result unless it removes at least this much. */
   minStubSavings: 200,
+  /**
+   * Preserve the configured project rule files verbatim. Applicable project rule
+   * files are resolved by cwd and revalidated before requests; raw text is never
+   * truncated (an over-budget request is refused instead).
+   */
+  protectedContextEnabled: true,
+  /** Total capacity for protected content in UTF-8 bytes; above it a request is refused. */
+  protectedMaxBytes: 262144,
+  /**
+   * Project-relative rule file paths as the caller wrote them. Deliberately not
+   * resolved here: the caller owns the project root and the scope it implies.
+   */
+  protectedFiles: Object.freeze([]),
   /** Archive user messages for verbatim recall; compaction checkpoints remain untouched. */
   l1Anchors: true,
   /** Legacy anchor-list limit, retained for configuration compatibility. */
@@ -71,6 +84,7 @@ const NUMBER_FIELDS = [
   'minStubSavings',
   'l1AnchorMaxIds',
   'cacheFactor',
+  'protectedMaxBytes',
 ]
 
 /** Conservative card overhead: markers, size line, and the recall hint. */
@@ -84,6 +98,32 @@ function requireInteger(key, value, min) {
     throw new Error(`context-classification: \`${key}\` must be >= ${min} (got ${value})`)
   }
   return value
+}
+
+/**
+ * Validate the protected rule-file list without touching the filesystem.
+ *
+ * Entries stay project-relative strings: resolving them belongs to the caller,
+ * which knows the project root and the scope a path may reach.
+ */
+function requireProtectedFiles(value) {
+  if (!Array.isArray(value)) {
+    throw new Error('context-classification: `protectedFiles` must be an array of project-relative paths')
+  }
+  const files = value.map((entry) => {
+    if (typeof entry !== 'string') {
+      throw new Error('context-classification: `protectedFiles` entries must be strings')
+    }
+    const trimmed = entry.trim()
+    if (trimmed === '') {
+      throw new Error('context-classification: `protectedFiles` entries must not be empty')
+    }
+    if (trimmed.includes('\u0000')) {
+      throw new Error('context-classification: `protectedFiles` entries must not contain NUL')
+    }
+    return trimmed
+  })
+  return Object.freeze(files)
 }
 
 /**
@@ -103,7 +143,7 @@ export function resolveConfig(raw = {}) {
   }
 
   const config = { ...DEFAULTS }
-  for (const key of ['enabled', 'l1Anchors', 'cacheAware']) {
+  for (const key of ['enabled', 'l1Anchors', 'cacheAware', 'protectedContextEnabled']) {
     if (raw[key] === undefined) continue
     if (typeof raw[key] !== 'boolean') throw new Error(`context-classification: \`${key}\` must be a boolean`)
     config[key] = raw[key]
@@ -111,6 +151,12 @@ export function resolveConfig(raw = {}) {
   for (const key of NUMBER_FIELDS) {
     if (raw[key] !== undefined) config[key] = requireInteger(key, raw[key], 0)
   }
+  if (config.protectedMaxBytes < 1024 || config.protectedMaxBytes > 4194304) {
+    throw new Error(
+      `context-classification: \`protectedMaxBytes\` must be between 1024 and 4194304 bytes (got ${config.protectedMaxBytes})`,
+    )
+  }
+  if (raw.protectedFiles !== undefined) config.protectedFiles = requireProtectedFiles(raw.protectedFiles)
   if (config.thresholdChars < 256) throw new Error('context-classification: `thresholdChars` must be >= 256')
   if (config.maxCardsPerPass < 1 && config.enabled) {
     throw new Error('context-classification: `maxCardsPerPass` must be >= 1')

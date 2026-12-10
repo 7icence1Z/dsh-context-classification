@@ -465,6 +465,9 @@ function loadClientInVm(React, primitives = null, extras = {}) {
 // config object whose fields use internal names (`maxCardsPerPass`). The
 // harness echoes that shape, so a client reading the wrong view is caught.
 const INTERNAL_POLICY_NAMES = Object.freeze({
+  'protected.enabled': 'protectedContextEnabled',
+  'protected.maxBytes': 'protectedMaxBytes',
+  'protected.files': 'protectedFiles',
   'cards.maxPerStep': 'maxCardsPerPass',
   'cards.maxPerSession': 'maxCardsPerSession',
   'cards.maxChars': 'headChars',
@@ -1439,4 +1442,118 @@ test('dock: unmount clears the pending status read and starts no further work', 
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(world.calls.length, 1, 'an unmounted Dock never reads again')
   assert.equal(world.commands, 0)
+})
+
+test('settings: protected context leads the page and saves, resets, and rejects drafts', async () => {
+  const world = await mountLoadedSettings({
+    policy: { 'protected.enabled': true, 'protected.maxBytes': 262144, 'protected.files': [] },
+    defaults: { 'protected.enabled': true, 'protected.maxBytes': 262144, 'protected.files': [] },
+    explicit: [],
+  })
+  const settings = world.settings
+
+  const groups = []
+  visit(settings.tree, node => { if (hasClass(node, 'cc-group')) groups.push(textContent(node)) })
+  assert.equal(groups[0], 'Protected context', 'the guarantee group renders before the tuning groups')
+  assert.equal(inputValue(settings, 'protected.maxBytes'), '262144')
+  assert.equal(inputValue(settings, 'protected.files'), '[]')
+
+  typeDraft(settings, 'protected.maxBytes', '65536')
+  pressEnter(settings, 'protected.maxBytes')
+  await settle(
+    settings,
+    () => world.writes.length === 1 && rowButtons(settings, 'protected.maxBytes')[0].props.disabled === true,
+    'the budget write',
+  )
+  assert.deepEqual(world.writes, ['/cc set protected.maxBytes 65536'])
+  assert.equal(world.policy['protected.maxBytes'], 65536)
+
+  rowButtons(settings, 'protected.maxBytes')[1].props.onClick()
+  await settle(settings, () => world.writes.length === 2, 'the budget reset')
+  assert.equal(world.writes[1], '/cc reset protected.maxBytes')
+  assert.equal(inputValue(settings, 'protected.maxBytes'), '262144', 'reset shows the installation fallback')
+
+  typeDraft(settings, 'protected.files', '["AGENTS.md"]')
+  pressEnter(settings, 'protected.files')
+  await settle(settings, () => world.writes.length === 3, 'the file list write')
+  assert.equal(world.writes[2], '/cc set protected.files ["AGENTS.md"]')
+  assert.deepEqual(world.policy['protected.files'], ['AGENTS.md'])
+
+  typeDraft(settings, 'protected.files', '["ok", 3]')
+  pressEnter(settings, 'protected.files')
+  assert.equal(rowError(settings, 'protected.files'), 'Enter a valid JSON array of strings.')
+  assert.equal(world.writes.length, 3, 'an invalid list never reaches the Host')
+})
+
+test('dock: the protected section is read-only, truncates paths, and never invents a status', async () => {
+  const longPath = 'packages/shared-context-rules/vendor/some-very-deep-directory/AGENTS.md'
+  const protectedSnapshot = {
+    enabled: true,
+    status: 'failed',
+    cwd: '/tmp/context-classification/project',
+    bytes: 4096,
+    budgetBytes: 262144,
+    files: [{ path: longPath, scope: 'project', digest: 'abc123def4567890', bytes: 4096 }],
+    errors: ['AGENTS.md changed while the request was being prepared'],
+  }
+  const world = mountDockWorld()
+  await drainDock(world)
+  world.calls[0].gate.resolve({ ok: true, value: { ...dockSnapshot(), protected: protectedSnapshot } })
+  await drainDock(world)
+  dockButton(world).props.onClick()
+  world.renderer.flush()
+  await drainDock(world)
+  world.calls[1].gate.resolve({ ok: true, value: { ...dockSnapshot(), protected: protectedSnapshot } })
+  await drainDock(world)
+
+  const text = textContent(world.renderer.tree)
+  assert.match(text, /Protected context/)
+  assert.match(text, /Request blocked/)
+  assert.match(text, /4,096 \/ 262,144 B/)
+  const pathNode = findFirst(world.renderer.tree, node => node.props && node.props.title === longPath)
+  assert.ok(pathNode, 'the full path is kept in the title attribute')
+  assert.match(textContent(pathNode), /^…/, 'a long path is truncated from the head, not the tail')
+  assert.match(textContent(pathNode), /AGENTS\.md$/)
+  const alert = findFirst(world.renderer.tree, node => node.props && node.props.role === 'alert' && /changed while/.test(textContent(node)))
+  assert.ok(alert, 'the failure is announced as an alert')
+
+  // `ready` says preparation succeeded; only the Host's `delivered` flag may
+  // let the panel claim the rules reached a request.
+  const ready = {
+    ...protectedSnapshot,
+    status: 'ready',
+    delivered: false,
+    errors: [],
+  }
+  const prepared = mountDockWorld()
+  await drainDock(prepared)
+  prepared.calls[0].gate.resolve({ ok: true, value: { ...dockSnapshot(), protected: ready } })
+  await drainDock(prepared)
+  dockButton(prepared).props.onClick()
+  prepared.renderer.flush()
+  await drainDock(prepared)
+  prepared.calls[1].gate.resolve({ ok: true, value: { ...dockSnapshot(), protected: ready } })
+  await drainDock(prepared)
+  assert.match(textContent(prepared.renderer.tree), /Rules ready/)
+  assert.doesNotMatch(textContent(prepared.renderer.tree), /Delivered/, 'a prepared snapshot never claims delivery')
+
+  const reload = findFirst(prepared.renderer.tree, node => node.type === 'button' && textContent(node) === 'Reload')
+  reload.props.onClick()
+  prepared.renderer.flush()
+  await drainDock(prepared)
+  prepared.calls[2].gate.resolve({ ok: true, value: { ...dockSnapshot(), protected: { ...ready, delivered: true } } })
+  await drainDock(prepared)
+  assert.match(textContent(prepared.renderer.tree), /Delivered/, 'the delivered flag is reported once the Host sets it')
+
+  // An old Host sends no `protected` field at all: the panel stays exactly as before.
+  const legacy = mountDockWorld()
+  await drainDock(legacy)
+  legacy.calls[0].gate.resolve({ ok: true, value: dockSnapshot() })
+  await drainDock(legacy)
+  dockButton(legacy).props.onClick()
+  legacy.renderer.flush()
+  await drainDock(legacy)
+  legacy.calls[1].gate.resolve({ ok: true, value: dockSnapshot() })
+  await drainDock(legacy)
+  assert.doesNotMatch(textContent(legacy.renderer.tree), /Protected context/)
 })

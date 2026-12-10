@@ -1,11 +1,10 @@
 # L2 (summary) lane — what the harness does, and what this plugin can do about it
 
 Read-only investigation of the installed **DSH 0.2.2-rc.5**, profile `desktop`, 2026-12-08.
-All harness paths below are inside the packaged app; the readable copy used for greps is the
-extracted archive at `%TEMP%\dsh-asar-full-20261202110203`, whose package root is
-`dsh/node_modules/@deepseek-ai/` (abbreviated **`@ds/`**). Doc tree is
+Source references use the installed package root `dsh/node_modules/@deepseek-ai/`
+(abbreviated **`@ds/`**). The documentation tree is
 `@ds/dsh-agent-preset/skills/dsh-doc/references/`. Plugin paths are relative to
-`D:\dsh-context-classification\`.
+the repository root.
 
 ---
 
@@ -101,7 +100,7 @@ summaryMaxTokens = maxTokens  (config.ts:66 fallback; index.ts:66)
 defaults: thresholdRatio 0.8, retainRatio 0.16, headroomTokens 65_536, maxTokens ← headroomTokens
 ```
 
-Worked out for window sizes declared in `C:\Users\Lenovo\.dsh\profiles\desktop\cordis.patch.yml`
+Worked out for window sizes declared in `$DSH_PROFILE_DIR/cordis.patch.yml`
 (17 `contextWindow` entries, 200,000 … 1,050,000; default route `deepseek-v4.1-flash`, `patch:8`):
 
 | W (declared) | O (route maxTokens) | thresholdTokens | retainTokens | summary cap |

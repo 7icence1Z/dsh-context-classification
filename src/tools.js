@@ -91,7 +91,7 @@ export function lossless(value) {
   return value
 }
 
-export function registerTools(ctx, { config, store, telemetry }) {
+export function registerTools(ctx, { config, store, telemetry, getProtectedStatus }) {
   /**
    * The config in force *now*: installed config, live policy on top, and the store
    * key this agent should read and write through.
@@ -244,6 +244,7 @@ export function registerTools(ctx, { config, store, telemetry }) {
           stored: { type: 'object', properties: { count: { type: 'integer' }, chars: { type: 'integer' } } },
           storeRoot: { type: 'string' },
           enabled: { type: 'boolean' },
+          protected: { type: 'object', additionalProperties: true },
         },
         required: ['nodes', 'totalChars', 'lanes'],
         additionalProperties: true,
@@ -267,7 +268,7 @@ export function registerTools(ctx, { config, store, telemetry }) {
             enabled: value.enabled,
             stale: value.staleCandidates ?? [],
           },
-        ),
+        ) + (value.protected ? '\nprotected context: ' + JSON.stringify(value.protected) : ''),
       }],
     },
     isConcurrencySafe: () => true,
@@ -292,6 +293,7 @@ export function registerTools(ctx, { config, store, telemetry }) {
         : ''
       return lossless({
         ...measurement,
+        ...(typeof getProtectedStatus === 'function' ? { protected: getProtectedStatus(session) } : {}),
         stored: store.inventory(live.storeKey),
         cardLedger: args?.cards === true ? ledger.slice(0, 40) : [],
         reportPath,

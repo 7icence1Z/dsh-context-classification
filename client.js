@@ -28,6 +28,9 @@ window.__ModuleLoader__.load({
     // Policy shape, mirrors the Host's policy.js defaults. Used to render the
     // page before the Host has answered, and to know which control each row is.
     var DEFAULTS = {
+      'protected.enabled': true,
+      'protected.maxBytes': 262144,
+      'protected.files': [],
       'cards.maxPerStep': 6,
       'cards.maxPerSession': 0,
       'cards.maxChars': 1200,
@@ -44,12 +47,30 @@ window.__ModuleLoader__.load({
       'lanes.cacheAware': true,
       'lanes.cacheFactor': 3,
     }
-    var GROUPS = ['cards', 'lanes', 'l1', 'subagents', 'sharing', 'recall']
+    var GROUPS = ['protected', 'cards', 'lanes', 'l1', 'subagents', 'sharing', 'recall']
 
     // [中文名, English name, 中文说明, English note]
     // Declarative noun phrases, the way the app names a setting: what the value
     // *is*, not what to do with it.
     var LABELS = {
+      "protected.enabled": [
+        "逐字保留项目规则",
+        "Preserve project rules",
+        "请求前校验规则文件，压缩后按原文恢复；校验失败时阻止请求，不会截断内容。",
+        "Check rule files before each request and restore them verbatim after compaction; a failed check blocks the request instead of truncating."
+      ],
+      "protected.maxBytes": [
+        "保护内容容量上限",
+        "Protected content limit",
+        "保护内容合计的字节上限；超出时阻止请求，不会截断。",
+        "Byte budget for all protected content; exceeding it blocks the request instead of truncating."
+      ],
+      "protected.files": [
+        "附加规则文件",
+        "Additional rule files",
+        "项目内的相对路径 JSON 数组；由宿主按当前项目解析。",
+        "JSON array of project-relative paths; the host resolves them against the current project."
+      ],
       "cards.maxPerStep": [
         "每次请求的卡片上限",
         "Cards per request",
@@ -142,6 +163,7 @@ window.__ModuleLoader__.load({
       ]
     }
     var GROUP_LABELS = {
+      protected: ['受保护上下文', 'Protected context'],
       cards: ['索引卡片', 'Index cards'],
       lanes: ['上下文预算', 'Context budget'],
       l1: ['引用保留', 'Reference anchors'],
@@ -171,6 +193,13 @@ window.__ModuleLoader__.load({
         'panel.empty': 'No cards in the current model context.',
         'panel.noDetails': 'Cards are present, but index details are unavailable.',
         'panel.close': 'Close',
+        'panel.protected': 'Protected context',
+        'panel.protectedScope': 'Rule files are checked before each request and restored after compaction; this view is read-only.',
+        'panel.protectedBytes': 'Protected bytes',
+        'panel.protectedCwd': 'Project directory',
+        'panel.protectedRoot': 'Rule root',
+        'panel.protectedEmpty': 'No rule files are attached to this project.',
+        'panel.protectedBlocked': 'The request is blocked until the rule files are usable again; content is never truncated.',
         'panel.tokens': 'current model context',
         'settings.set': 'Save',
         'settings.reset': 'Reset',
@@ -204,6 +233,13 @@ window.__ModuleLoader__.load({
         'panel.empty': '当前模型上下文中暂无卡片。',
         'panel.noDetails': '当前上下文已有卡片，但暂无索引明细。',
         'panel.close': '关闭',
+        'panel.protected': '受保护上下文',
+        'panel.protectedScope': '规则文件在每次请求前校验、压缩后恢复；此处只读，只有设置页可以修改。',
+        'panel.protectedBytes': '保护内容占用',
+        'panel.protectedCwd': '项目目录',
+        'panel.protectedRoot': '规则根目录',
+        'panel.protectedEmpty': '当前项目没有附加规则文件。',
+        'panel.protectedBlocked': '规则文件恢复可用之前，请求会被阻止；内容不会被截断。',
         'panel.tokens': '当前模型上下文',
         'settings.set': '保存',
         'settings.reset': '恢复默认',
@@ -390,6 +426,9 @@ window.__ModuleLoader__.load({
         kinds: (snapshot.summaryKinds || []).map(function (kind) {
           return { kind: kind.kind, nodes: kind.nodes, chars: kind.chars }
         }),
+        // Verbatim, because the panel only displays it: an old Host has no such
+        // field and the panel then renders no section at all.
+        protected: snapshot.protected && typeof snapshot.protected === 'object' ? snapshot.protected : undefined,
       }
     }
 
@@ -466,6 +505,105 @@ window.__ModuleLoader__.load({
       }))
     }
 
+    // ── protected context (read-only) ─────────────────────────────────────
+    // The Host validates, budget-checks and restores the rule files. The panel
+    // only reports status, sizes and file digests; no rawtext crosses here.
+    // `ready` only means preparation succeeded: saying the rules entered the
+    // request needs the Host's `delivered` flag, so the two stay distinct.
+    var PROTECTED_STATUS_LABELS = {
+      ready: ['规则已就绪', 'Rules ready'],
+      pending: ['未就绪', 'Not ready'],
+      disabled: ['已禁用', 'Disabled'],
+      failed: ['阻止请求', 'Request blocked'],
+      unavailable: ['不可用', 'Unavailable'],
+    }
+    var PROTECTED_DELIVERED = ['已提供', 'Delivered']
+    var PROTECTED_BLOCKED = ['failed']
+    var PROTECTED_PATH_CHARS = 64
+    var PROTECTED_PATH_STYLE = {
+      display: 'inline-block', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis',
+      whiteSpace: 'nowrap', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: '12px',
+    }
+
+    /** The raw status key, with `enabled: false` overriding whatever the Host named. */
+    function protectedStatusKey(entry) {
+      if (entry.enabled === false) return 'disabled'
+      return typeof entry.status === 'string' ? entry.status : ''
+    }
+
+    /**
+     * Labels never overclaim: `ready` says preparation succeeded, and only the
+     * Host's `delivered` flag lets the panel say the rules reached a request.
+     */
+    function protectedStatusLabel(entry, lang) {
+      var key = protectedStatusKey(entry)
+      if (key !== 'disabled' && entry.delivered === true) {
+        return lang === 'zh' ? PROTECTED_DELIVERED[0] : PROTECTED_DELIVERED[1]
+      }
+      var label = PROTECTED_STATUS_LABELS[key]
+      if (!label) return key
+      return lang === 'zh' ? label[0] : label[1]
+    }
+
+    /** Long project paths keep their tail, so the filename stays readable. */
+    function shortPath(path) {
+      var text = String(path == null ? '' : path)
+      if (text.length <= PROTECTED_PATH_CHARS) return text
+      return '…' + text.slice(text.length - PROTECTED_PATH_CHARS + 1)
+    }
+
+    function pathLine(key, text) {
+      return h('span', { key: key, className: 'cc-dim', style: PROTECTED_PATH_STYLE, title: text }, shortPath(text))
+    }
+
+    function protectedErrorRows(entry) {
+      var list = Array.isArray(entry.errors) ? entry.errors
+        : entry.error ? [entry.error]
+          : typeof entry.errors === 'string' ? [entry.errors] : []
+      return list.filter(function (item) { return typeof item === 'string' && item !== '' })
+        .map(function (item, index) {
+          return h('div', { key: 'pe' + index, className: 'cc-error', role: 'alert' }, item)
+        })
+    }
+
+    function ProtectedBody(props) {
+      var entry = props.entry
+      var t = props.t
+      var files = Array.isArray(entry.files) ? entry.files : []
+      var blocked = PROTECTED_BLOCKED.indexOf(protectedStatusKey(entry)) >= 0
+      return h('div', null,
+        h('div', { className: 'cc-rows' },
+          h('span', { className: 'cc-dim' },
+            t('panel.protectedBytes') + ' ' + num(entry.bytes) + ' / ' + num(entry.budgetBytes) + ' B')),
+        protectedErrorRows(entry),
+        blocked ? h('div', { className: 'cc-note', role: 'alert' }, t('panel.protectedBlocked')) : null,
+        h('div', { className: 'cc-note' }, t('panel.protectedScope')),
+        entry.cwd ? h('div', { className: 'cc-rows' },
+          h('span', { className: 'cc-dim' }, t('panel.protectedCwd') + ': '),
+          pathLine('cwd', String(entry.cwd))) : null,
+        entry.root ? h('div', { className: 'cc-rows' },
+          h('span', { className: 'cc-dim' }, t('panel.protectedRoot') + ': '),
+          pathLine('root', String(entry.root))) : null,
+        files.length > 0
+          ? h('div', { className: 'cc-rows', style: { flexDirection: 'column', alignItems: 'stretch' } },
+            files.map(function (file, index) {
+              var meta = file && typeof file === 'object' ? file : { path: file }
+              var parts = [meta.scope, typeof meta.bytes === 'number' ? num(meta.bytes) + ' B' : '',
+                meta.digest ? String(meta.digest).slice(0, 12) : ''].filter(Boolean).join(' · ')
+              return h('div', { key: 'pf' + index, className: 'cc-rows' },
+                pathLine('p' + index, String(meta.path == null ? '' : meta.path)),
+                parts ? h('span', { className: 'cc-dim' }, parts) : null)
+            }))
+          : h('div', { className: 'cc-note' }, t('panel.protectedEmpty')))
+    }
+
+    /** Absent on an old Host: then nothing renders, so the panel is unchanged. */
+    function protectedSection(t, lang, entry) {
+      if (!entry || typeof entry !== 'object' || typeof entry.status !== 'string') return null
+      return block(t('panel.protected') + ' · ' + protectedStatusLabel(entry, lang),
+        h(ProtectedBody, { entry: entry, lang: lang, t: t }))
+    }
+
     function block(title, child) {
       return h('div', { className: 'cc-section' },
         h('div', { className: 'cc-section-title' }, title),
@@ -484,6 +622,7 @@ window.__ModuleLoader__.load({
           h('span', { className: 'cc-dim' }, num(snapshot.nodes) + (props.lang === 'zh' ? ' 个节点' : ' nodes')),
           h('span', { className: 'cc-dim' }, num(snapshot.totalChars) + ' chars'),
           h('span', { className: 'cc-dim' }, '~' + num(snapshot.totalTokens) + ' tok')),
+        protectedSection(t, props.lang, snapshot.protected),
         block(t('panel.lanes'), h(LaneTable, { snapshot: snapshot })),
         (snapshot.kinds || []).length > 0 ? block(t('panel.kinds'), h(KindRows, { kinds: snapshot.kinds })) : null,
         block(t('panel.cards') + ' · ' + snapshot.cardCount, h('div', null,
@@ -1049,6 +1188,9 @@ window.__ModuleLoader__.load({
       if (snapshot && !snapshot.values) {
         var legacy = snapshot.policy || {}
         var legacyKeys = {
+          'protected.enabled': 'protectedContextEnabled',
+          'protected.maxBytes': 'protectedMaxBytes',
+          'protected.files': 'protectedFiles',
           'cards.maxPerStep': 'maxCardsPerPass',
           'cards.maxPerSession': 'maxCardsPerSession',
           'cards.maxChars': 'maxCardChars',

@@ -27,6 +27,9 @@ export const POLICY_FILE = 'policy.json'
  * fields is a settings page nobody reads.
  */
 export const POLICY_SCHEMA = Object.freeze({
+  'protected.enabled': { type: 'bool', default: true },
+  'protected.maxBytes': { type: 'int', min: 1024, max: 4194304, default: 262144 },
+  'protected.files': { type: 'list', item: 'path', default: [] },
   'cards.maxPerStep': { type: 'int', min: 0, max: 64, default: 6 },
   'cards.maxPerSession': { type: 'int', min: 0, max: 10000, default: 0 },
   'cards.maxChars': { type: 'int', min: 200, max: 20000, default: 1200 },
@@ -48,9 +51,14 @@ export const POLICY_SCHEMA = Object.freeze({
 /**
  * Keys the model may never change, even when tool writes are enabled: each one
  * weakens a guarantee (user-intent anchors, cross-session sharing, subagent
- * containment) rather than tuning a size.
+ * containment, verbatim project rules) rather than tuning a size. Protected
+ * context is listed whole, so the model can neither disable it, widen the file
+ * set, nor shrink the budget that keeps it verbatim.
  */
 export const MODEL_FORBIDDEN_KEYS = Object.freeze([
+  'protected.enabled',
+  'protected.maxBytes',
+  'protected.files',
   'l1.anchors',
   'l1.anchorMaxIds',
   'sharing.scope',
@@ -97,10 +105,21 @@ export function validatePolicyValue(key, value) {
     return value
   }
   if (spec.type === 'list') {
+    const noun = spec.item === 'path' ? 'project-relative paths' : 'tool names'
     if (!Array.isArray(value) || value.some(entry => typeof entry !== 'string')) {
-      throw new Error(`policy \`${key}\` must be a list of tool names`)
+      throw new Error(`policy \`${key}\` must be a list of ${noun}`)
     }
-    return value.map(entry => entry.trim()).filter(entry => entry !== '')
+    const entries = value.map(entry => entry.trim())
+    if (spec.item === 'path') {
+      // Paths are kept exactly as the caller wrote them: resolving them here
+      // would hide which project root the protection actually covers.
+      for (const entry of entries) {
+        if (entry === '') throw new Error(`policy \`${key}\` entries must not be empty`)
+        if (entry.includes('\u0000')) throw new Error(`policy \`${key}\` entries must not contain NUL`)
+      }
+      return entries
+    }
+    return entries.filter(entry => entry !== '')
   }
   if (typeof value !== 'number' || !Number.isSafeInteger(value)) {
     throw new Error(`policy \`${key}\` must be an integer`)
@@ -224,6 +243,9 @@ export function applyPolicy(config, values, explicit) {
   const tail = maxChars === undefined ? config.tailChars : Math.max(0, maxChars - head)
   return {
     ...config,
+    protectedContextEnabled: pick('protected.enabled') ?? config.protectedContextEnabled ?? true,
+    protectedMaxBytes: pick('protected.maxBytes') ?? config.protectedMaxBytes ?? 262144,
+    protectedFiles: pick('protected.files') ?? config.protectedFiles ?? [],
     maxCardsPerPass: pick('cards.maxPerStep') ?? config.maxCardsPerPass,
     maxCardsPerSession: pick('cards.maxPerSession') ?? config.maxCardsPerSession,
     headChars: head,
@@ -247,6 +269,9 @@ export function applyPolicy(config, values, explicit) {
 /** Convert an installed or effective config to the dotted keys used by settings. */
 export function valuesForConfig(config) {
   return {
+    'protected.enabled': config.protectedContextEnabled ?? true,
+    'protected.maxBytes': config.protectedMaxBytes ?? 262144,
+    'protected.files': [...(config.protectedFiles ?? [])],
     'cards.maxPerStep': config.maxCardsPerPass,
     'cards.maxPerSession': config.maxCardsPerSession,
     'cards.maxChars': config.headChars + config.tailChars,

@@ -51,6 +51,7 @@ export function contextSnapshot(api, session, { includeArchive = true } = {}) {
     explicit: policy.explicit,
     rejected: policy.rejected,
     storeRoot: store.root,
+    ...(typeof api.getProtectedStatus === 'function' ? { protected: api.getProtectedStatus(session) } : {}),
   }
 }
 

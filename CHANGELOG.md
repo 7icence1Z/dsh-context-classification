@@ -1,11 +1,18 @@
 # Changelog
 
-## Unreleased
+## 2026-12-10
+
+### Added
+
+- Required user-level project context for applicable `AGENTS.md` rules and explicitly configured project files, with SHA-256 versions and scope metadata.
+- Rule restoration after compaction, exact native-context deduplication, and scoped withdrawal when files are removed or the working directory changes.
+- Protected-context settings and read-only delivery status; read failures and capacity violations stop requests rather than truncate rules.
+- README screenshots and a consistently Chinese design document.
 
 ### Security
 
 - Recall is scoped to one session by default. A foreign session's record is readable only when the policy sets `sharing.scope: family` and the record carries that family key; guessing an id no longer reaches another project's originals.
-- `context_policy` writes are refused unless the document sets `tools.allowPolicyWrites`, and `l1.anchors`, `l1.anchorMaxIds`, `sharing.scope`, `subagents.allowCards` and `subagents.allowRecall` are never model-writable.
+- `context_policy` writes are refused unless the document sets `tools.allowPolicyWrites`. Guarantee keys and the `protected.enabled`, `protected.maxBytes`, and `protected.files` settings are never model-writable.
 - `context_supersede` will not tombstone a user message unless the superseding message is also from the user, so an assistant turn cannot delete a spoken constraint.
 - `grep` refuses a pattern longer than 200 characters and scans at most 1,000,000 code points, reporting what was left unscanned.
 
@@ -16,6 +23,10 @@
 
 ### Fixed
 
+- Resolve protected rule paths with an explicit filesystem-provider working directory and honor provider-supplied bytes and versions.
+- Remove the obsolete raw-read limit reference and apply the configured capacity with bounded reads.
+- Include the project root in protected snapshot identity and retain scoped withdrawal receipts for deleted or out-of-scope rules.
+- Remove machine-specific diagnostic paths and temporary session material from repository files.
 - Preserve native compaction checkpoints without appending full user-source copies.
 - Keep card statistics updating during continuous streaming, with one in-flight request per session.
 - Read automatic card statistics from the model surface without scanning original archives.

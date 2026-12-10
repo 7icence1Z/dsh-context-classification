@@ -2,7 +2,7 @@
 
 **English** | [中文](README.zh.md)
 
-Typed context management for DeepSeek Harness. Oversized tool results are replaced with index cards; verbatim originals remain available through `context_recall`.
+Typed context management for DeepSeek Harness. Oversized tool results are replaced with index cards; verbatim originals remain available through `context_recall`. Project rule files are re-delivered verbatim as required context, so they can never be carded, summarized, or truncated.
 
 ## Behavior
 
@@ -14,6 +14,7 @@ Before a model request, eligible tool results above `thresholdChars` (4096 Unico
 | L2 decisions | compaction summaries, checkpoints | harness-owned; native checkpoints remain unchanged |
 | L3 tool output | `tool/result` text | above the threshold it becomes an index card |
 | L3b call arguments | tool-call arguments | untouched |
+| P project rules | `AGENTS.md`, `AGENTS.local.md`, explicit extras | verbatim required context; never carded |
 | assistant prose, reasoning | replies, reasoning blocks | untouched |
 
 The newest `keepRecentResults` (2) results stay untouched, and one model step rewrites at most `maxCardsPerPass` (6) results. Every card carries a `facts:` line — exit status, error class, test tally, paths, duration — so the details a later step usually needs stay in the window.
@@ -33,6 +34,38 @@ Measured on 120 real sessions, 735 turns and 487 compactions:
 
 Linear compaction reduces detail at roughly 6:1: after a compaction the model may still know that tests ran, but not which line failed.
 
+## Screenshots
+
+<details>
+<summary>Settings page and context panel</summary>
+
+<table>
+<tr>
+<td align="center" valign="top" width="540">
+<img src="assets/screenshots/context-settings.png" width="540" alt="Plugin settings page: card limits, context budget, protected tools, subagent and sharing options" />
+<br />
+<sub>Settings — card limits, budget, protected tools, sharing.</sub>
+</td>
+<td align="center" valign="top" width="260">
+<img src="assets/screenshots/context-panel.png" width="260" alt="Context panel: window composition by lane, characters and estimated tokens, current index cards" />
+<br />
+<sub>Panel — lane composition and current cards.</sub>
+</td>
+</tr>
+</table>
+
+</details>
+
+## Protected project rules
+
+At each directory from the project root to the working directory, `AGENTS.md` and `AGENTS.local.md` are read; `CLAUDE.md` stands in only where `AGENTS.md` is absent, and `CLAUDE.local.md` only where `AGENTS.local.md` is. `protected.files` adds further files from inside the project. Protection is on by default (`protectedContextEnabled: false` turns it off).
+
+The current text is registered as a required runtime context (`systemPrompt.context()`), delivered as a durable user-role snapshot that the host rebuilds after compaction. This adds cognitive middleware capabilities within the existing plugin—name and version unchanged—using DSH required runtime context for project rules. Files are read through the agent's own filesystem provider (`ctx.fs`), never through a host-path fallback.
+
+- **Never truncated.** `protected.maxBytes` (default 262144 bytes, adjustable up to 4 MiB) caps the total; exceeding it refuses the request instead of shortening a rule.
+- **Tracked by digest.** Every request re-reads the files: an edit lands on the next request, while deleting a file or switching `cwd` withdraws it.
+- **Project scope only.** Only project files and explicit extras are claimed; user-global and global native rules stay fully native-managed, and native overlap is reported as a diagnostic unless the native copy is verbatim identical.
+
 ## Install
 
 ```
@@ -41,20 +74,20 @@ dsh plugin add github:7icence1Z/dsh-context-classification
 
 In the Plugin Manager, use the repository URL or the local directory instead: `https://github.com/7icence1Z/dsh-context-classification`.
 
-Manual installation: add the package to the profile's `package.json` and `dsh.profile.bundles`, run `pnpm install` in the profile directory, and restart DSH. Updates require reloading the plugin or restarting DSH, followed by a GUI refresh.
+Manual installation: add the package to the profile's `package.json` and `dsh.profile.bundles`, run `pnpm install` in the profile directory, and restart DSH. Updates require reloading the plugin or restarting DSH, followed by a GUI refresh. Protected-context registration is installed at plugin load, so a first upgrade needs that reload or restart before it takes effect.
 
 ## Settings and statistics
 
-Settings use a session-independent Host API; opening, refreshing, saving, and resetting the page never append commands to a conversation. Controls follow DSH's light and dark themes. Saved values override installation defaults; resetting a key restores its installed value. Changes apply on subsequent requests and tool calls.
+Settings use a session-independent Host API; opening, refreshing, saving, and resetting the page never append commands to a conversation. Controls follow DSH's light and dark themes. Saved values override installation defaults; resetting a key restores its installed value. Changes apply on subsequent requests and tool calls. Protected context is grouped on the same page: preserve rules, byte limit, and additional files.
 
-The composer pill reports the actual model-facing session surface and displays up to 60 current card details without reading original archives. Streaming changes share one in-flight request and refresh at most once per second. Loading and failed reads are not reported as zero cards. `/cc` remains available for manual archive reports.
+The composer pill reports the actual model-facing session surface and displays up to 60 current card details without reading original archives. A read-only Protected context section reports rule-file status, protected bytes, and digests without carrying rule text. Streaming changes share one in-flight request and refresh at most once per second. Loading and failed reads are not reported as zero cards. `/cc` remains available for manual archive reports.
 
 The threshold applies to one completed tool result, measured in Unicode code points, rather than streaming chunks or tokens. Recent-result and protected-tool rules still apply. Short results use adaptive excerpts and savings checks; budget-driven rewrites also account for prefix-cache cost. Chat continues to display the original tool output. See the [design notes](docs/DETAIL.md) for the full rules.
 
 ## Tools
 
 - `context_recall` — read an original back into the window by id. `mode: "grep"` with a `pattern` returns matching lines; `mode: "slice"` with `offset` and `limit` pages through the text.
-- `context_lanes` — composition per lane: nodes, characters, estimated tokens and share, plus stored originals, tombstones, and L1 messages whose wording suggests a change of intent (reported only, never acted on). `{"html": true}` writes the report to disk.
+- `context_lanes` — composition per lane: nodes, characters, estimated tokens and share, plus stored originals, tombstones, and L1 messages whose wording suggests a change of intent (reported only, never acted on). `{"html": true}` writes the report to disk. The result also reports protected-rule metadata.
 - `context_supersede` — record that a later message overrides an earlier one that has already been answered.
 - `context_policy` — read or write the runtime policy; returns the schema too.
 
@@ -74,6 +107,9 @@ A representative configuration:
     maxCardsPerSession: 0     # max cards on the current surface; 0 means unlimited
     hardLimitChars: 60000     # bypass recent-result protection above this; 0 disables
     protectedTools: []        # tool names whose output is never card-ified
+    protectedContextEnabled: true    # preserve project rule files verbatim
+    protectedMaxBytes: 262144        # total byte budget; exceeding it blocks the request
+    protectedFiles: []               # extra rule files inside the project
     recallBudgetChars: 20000  # max characters one context_recall returns
     storeDir: ''              # default: $DSH_HOME/storages/context-classification/originals
     minSavingsChars: 800      # savings floor; adapts to lower thresholds
@@ -99,6 +135,7 @@ This plugin writes into files, the session log, and the model's own controls, so
 - **One session, one index.** Originals are filed under the producing session's directory. A read from another session returns nothing unless the policy sets `sharing.scope: family` *and* the stored record was written with that same family key. An id from one project cannot pull another project's command output into the window, even if it is guessed.
 - **The policy belongs to the person.** `context_policy` reads freely but refuses writes unless `tools.allowPolicyWrites` is set. The keys that weaken a guarantee — `l1.anchors`, `l1.anchorMaxIds`, `sharing.scope`, `subagents.allowCards`, `subagents.allowRecall` — are never model-writable, under any setting. Size and budget keys (`cards.*`, `lanes.*`, `recall.budgetChars`) are the only ones an enabled model may tune.
 - **Only the same speaker retracts.** `context_supersede` refuses to tombstone a user message unless the superseding message is also a user message. An assistant turn cannot delete a constraint the person wrote, which is the shape a prompt-injected reply would take.
+- **Rules fail closed.** Protected rule files come only from inside the project (a symlink resolving outside is refused), are read through the agent's filesystem provider, and must fit `protected.maxBytes`; an over-budget or unreadable set fails the request instead of truncating a rule. Native user-global and harness-global rules are left as they are, and none of these settings is model-writable.
 - **Bounded retrieval.** A `grep` pattern longer than 200 characters is refused, and at most 1,000,000 code points are scanned; the result says what was left unscanned. Neither bound changes what recall returns for ordinary queries.
 - **No path escapes.** A session id and a card id are each reduced to a single safe path segment before they touch the filesystem; a record is validated as JSON before use.
 - **Reports are inert.** `report.html` has no scripts, no fonts, and no network references, and every value taken from a message is HTML-escaped.

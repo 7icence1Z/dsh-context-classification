@@ -26,6 +26,8 @@ DSH 的会话是一条扁平的追加日志，外加一个可变的 surface。�
 
 选 L3 有两个理由：它占了窗口的最大一块；即使判断出错，代价也只是多一次取回，而不是改变会话的含义。
 
+唯一的例外是项目规则文件：它们不是可以按需取回的证据，所以既不进卡片也不进摘要，而是作为必须投递的运行时上下文逐字进入请求（见第 14 节）。
+
 ## 3. 改写契约
 
 一次改写替换的是 surface 里某个 `tool/result` 事件的数据，不是事件本身。事件 id、顺序、role 和 source 保持原值，所以日志仍能加载，前缀仍是同一段对话。
@@ -115,7 +117,7 @@ V1 不自动清理原文：删除原文就等于删除证据，这是一件应�
 - 不用 schemastery 声明 `Config`：那会引入 `@deepseek-ai/*` 运行时依赖，而 profile 的 `node_modules` 里只有 `cosmokit` / `schemastery` 被提升，其余包的解析行为不确定。改用零依赖的手写校验，换取安装的确定性。
 - 不改写 L1/L2，见第 2 节。
 - 不做语义摘要：摘要需要调用模型，会让每一步变慢且不可预测；本插件的决策全部是确定性的字符计数。
-- 不向 system prompt 注入段落：卡片自我描述加上工具 description 已经够用，不必为每次请求增加固定开销。
+- 不向 system prompt 注入段落：卡片自我描述加上工具 description 已经够用。唯一例外是必须投递的项目规则，它作为 required 的 user-role 运行时上下文注入，不获得 system 权限（见第 14 节）。
 - 不自动清理存储，见第 6 节。
 
 ## 11. 后续方向
@@ -179,62 +181,72 @@ SessionFormatError: compaction checkpoint has no matching compaction/start
 
 教训：事件身份字段必须与其合法生命周期一致；改变身份不能替代保留压缩边界。
 
-## 14. Trust boundaries
+## 14. 受保护的项目规则
 
-The plugin is trusted code that writes into three places it does not own: the
-session log, the originals store, and the policy document. Each is bounded.
+### 14.1 规则不能变成卡片
 
-**Recall isolation.** A record is written under the producing session's
-directory together with a `family` stamp. `OriginalStore.load` reads the local
-directory first; it will only look at a foreign directory when the caller names
-a family, and only accepts a record whose stamp matches. With
-`sharing.scope: none` (the default) another session cannot read the record even
-when it knows the id. The family read exists for subagents of one conversation,
-not for one project reaching into another.
+卡片适合可以按需取回的证据，不适合会话赖以成立的约定。`AGENTS.md` 一旦被换成卡片、摘成摘要或被省略号截短，它就不再是规则：模型看到的是一句"已保存"，而不是那条约束本身。所以项目规则文件走另一条路径：不参与卡片化，不进压缩摘要，作为必须投递的运行时上下文逐字进入每次请求。
 
-**Policy ownership.** `context_policy` is a model-facing tool, and a tool result
-the model reads can tell it to call that tool. Writes are therefore refused
-unless the document sets `tools.allowPolicyWrites`, and five keys stay
-unwritable in every configuration: `l1.anchors` and `l1.anchorMaxIds` (they
-decide whether user intent survives), `sharing.scope` (it decides whether
-sessions are isolated), and `subagents.allowCards` / `subagents.allowRecall`
-(they decide how far a child may reach). Sizes and budgets are separable from
-guarantees, so those are the only keys an enabled model may tune.
+### 14.2 发现链与回退
 
-**Same-speaker supersession.** `context_supersede` may tombstone an assistant
-statement from a later user turn, but a user message requires a later *user*
-message. Otherwise one injected assistant reply could tombstone "never push to
-main" and the model would then read the tombstone where the constraint was.
+以 `cwd` 为起点向上找到项目根，再按"根 → cwd"逐层检查。每一层贡献 `AGENTS.md` 与 `AGENTS.local.md`；只有该层没有 `AGENTS.md` 时才读 `CLAUDE.md`，没有 `AGENTS.local.md` 时才读 `CLAUDE.local.md`。回退是替代而不是追加，并且只在"该组候选全部不存在、探测也不存在不确定结果"时启用；探测失败会记录错误并最终让请求失败，不会去猜该用哪个文件。同一真实路径只收录一次，符号链接指向同一文件时按 canonical path 去重；输出顺序固定为"根 → cwd"。
 
-**Bounded matching.** `grep` refuses a pattern above 200 characters and scans at
-most 1,000,000 code points, reporting the remainder as unscanned. The pattern is
-run with `new RegExp` in the main process; without these bounds a pathological
-expression over one long line would stall the turn with no way to interrupt it
-from inside the tool.
+### 14.3 额外文件与项目边界
 
-**Path hygiene.** Session ids and card ids are reduced to `[A-Za-z0-9._-]`, capped
-at 120 characters, before becoming a path segment; records are re-validated as
-JSON on read, so a truncated or foreign file degrades to "not found" instead of
-an error mid-turn.
+`protected.files` 用于补充项目内的其它规则文件：相对路径按项目根解析，绝对路径必须落在根内，越界即拒绝（`outside-root`）。每个路径先做字面检查，再做 realpath 检查；符号链接指向根外时同样拒绝（`symlink-escape`），不会把根外内容悄悄带进来。显式配置但不存在的文件是错误（`missing`），不会被静默跳过。
 
-**Inert report.** `report.html` embeds no script, font, or remote URL, and
-escapes every message-derived value. It is a file to open, not a page to run.
+读取只走 agent 自己的文件系统提供方（`ctx.fs`）：适配器要求 `resolve`、`processPath`、`stat`、`readBytes`，以 `requireAdapter` 方式创建，缺任何一个就拒绝收集，不会回退到宿主进程的 `node:fs`。这样插件看到的是会话真正执行所在的文件视图，而不是宿主碰巧能打开的另一份。读取按 `maxBytes + 1` 取字节，超限在读取阶段就能判定，而不是读完再截断。
 
-**What is deliberately not bounded.** Originals are never deleted by the plugin,
-and `report.html` is only written when a tool asks for it. Disk use therefore
-tracks everything tools printed; pruning is the operator's call (`prune(maxAgeMs)`)
-rather than a background job that could erase evidence the model still cites.
+### 14.4 投递：required 的 user-role 快照
 
-## 15. Coexistence with `dsh-context`
+规则通过宿主 required 的运行时上下文投递，具体是在 `systemPrompt.context()` 注册表里注册一个上下文：名称 `context-classification.protected`，顺序 90，`required: true`，`interpolate: false`。顺序落在内置区间 100–210 之外，核心运行上下文仍排在前面；原有上下文的顺序与优先级都不变。`required` 让可选上下文抑制删不掉它；`interpolate: false` 让规则里的 `{{…}}` 保持字面。宿主把文本物化成持久的 user-role 运行时快照（`RuntimeContextProjection`）：压缩后由宿主重建，不会退化成摘要，也不会获得 system 权限。这是本插件在现有插件内（插件名与版本不变）增加的认知中间件能力：用 DSH 的 required runtime context 投递项目规则，不新增宿主 service，也不改变既有上下文的语义。
 
-`dsh-context` (0.92.0) registers no tools, no host commands, and writes no
-session events; it contributes three projections, one client input trigger
-(`/context`), and its own slots. Verified surface by surface, nothing collides:
-different tools, different command name (`/cc`), disjoint slot ids, disjoint
-projection keys, separate storage directories, and separate config namespaces.
-Its trigger answers `decline` for any input other than `context`, so `/cc`
-reaches the command registry. Its dashboard shows our tools as unattributed
-because its tool-to-package table is static — cosmetic only.
+文本在每次 `agent/pre-step` 与每次 `system-prompt/assemble` 之前经文件系统提供方重新读取；`refreshContext()` 对每个实际模型尝试重新调用取文本，所以一次尝试不会复用旧快照。每个请求、每次组装都用当前快照生成当前正文；只有 native 侧存在逐字相同副本的文件才在 overlay 中省略（见 14.7），压缩后该副本消失，正文自动恢复。组装结果以 `<protected-project-rules source="project">` 开头，正文逐字给出各文件，并声明两件事：这是当前项目规则快照，替换同一文件的旧版本；它不覆盖更高优先级的约束与用户当前指令。
 
-Both plugins can rewrite nothing of each other's data: ours only replaces
-`tool/result` message content in the log, theirs only reads materialized state.
+注册发生在插件加载时，因此首次升级到带此能力的版本后，需要重载插件或重启 DSH 才会生效。宿主若没有 `systemPrompt.context()`，插件仍然加载（工具与设置可用），但状态显示 unavailable，且每次请求按失败处理，不会假装保护存在。
+
+### 14.5 预算：拒绝而不是截断
+
+`protected.enabled` 关闭时整个能力让路，不注册也不投递。`protected.maxBytes`（默认 262144 字节，即 256 KiB）是所有受保护正文的合计上限，按 UTF-8 字节计；超限时不截断任何一份规则，而是让本次请求失败（`budget-exceeded`）：被截短的规则比缺失更危险，因为它看起来仍然完整。单份文件本身超限同样失败。允许的取值是 1 KiB–4 MiB（4194304 字节），越界属于配置错误，不会被悄悄钳制到边界。
+
+### 14.6 变更：摘要、撤回与重建
+
+每次请求重新读取并校验。单个文件用 SHA-256 内容摘要标识版本；快照整体摘要由 `cwd` 与每个文件的 `relPath`、`scope`、`digest`、`bytes` 生成。未变化的文件复用上一次的校验结果，新出现或摘要变化的文件重新计算摘要后才被信任。由此得到几种确定的变更：
+
+- 编辑：下一次请求带新正文与新摘要，无需重启；
+- 删除：文件从集合中消失，保护随之撤回，而不是继续投递旧正文；
+- `cwd` 切换：项目根与发现链重新计算，离开链的文件撤回，进入链的文件加入；
+- 压缩：宿主重建快照，重新按当前文件系统状态投递；
+- 失败：配置不可读、`cwd` 不可用、收集错误（缺文件、非普通文件、越界）、编码非法、摘要非法或读取期间被改动，都会让本次请求失败（fail closed），而不是带着旧快照继续。
+
+状态接口只返回元数据（路径、scope、digest、bytes、trust、变化记录），不返回正文。
+
+### 14.7 原生覆盖诊断与不承诺的范围
+
+宿主原生的 agent-instructions 机制可能已经把同一份规则放进窗口。每次请求会比较该步的 native 变更与当前快照：只有当 native 消息里同时出现该文件的 `Instructions from: <路径>` 头和逐字全文时，overlay 才省略这份正文并在清单里标注（exact dedup）；任何差异都按未覆盖处理，宁可重复。压缩后 native 副本不再位于 surface，overlay 会自动恢复全文；`cwd` 切换后同理重新计算。native 侧出现本插件不拥有的 scope（`user-global`、`agents-global`）时只记为诊断，不据此抑制 native 消息。`analyzeNativeBaseline` 给出 `coverage` 与 `canSuppress`，但抑制本身留给后续单独测试的集成；现状是 overlay 始终以当前快照为准。
+
+边界要写清楚：本插件只保护项目文件与 `protected.files` 显式列出的文件。用户级与全局原生规则都不归它管理：它们保持原生样貌，可能被宿主合并或截断，本插件既不修复也不接管；native 已覆盖时的重复投递只做诊断。也就是说，被修掉的是"项目规则在压缩或卡片化中消失"这一具体失效，而不是"所有规则在任何情况下都被保护"。
+
+## 15. 信任边界
+
+插件是可信代码，却要写入三处它并不拥有的地方：会话日志、原文存档、策略文档。每一处都有边界。
+
+**读取隔离.** 记录写在产出它的会话目录下，并附一个 `family` 标记。`OriginalStore.load` 先读本地目录；只有调用方给出 family 时才看外部目录，且只接受标记匹配的记录。`sharing.scope: none`（默认值）下，别的会话即使知道 id 也读不到这条记录。family 读取是给同一次对话里的子代理用的，不是让一个项目伸手进另一个项目。
+
+**策略归属.** `context_policy` 是面向模型的工具，而模型读到的工具结果可以指挥它调用这个工具。所以除非文档里设了 `tools.allowPolicyWrites`，写入一律拒绝；另有八个键在任何配置下都不可写：`protected.enabled` / `protected.maxBytes` / `protected.files`（它们决定项目规则是否逐字保留、能保留多少）、`l1.anchors` 与 `l1.anchorMaxIds`（它们决定用户意图能否保留）、`sharing.scope`（它决定会话是否隔离）、`subagents.allowCards` / `subagents.allowRecall`（它们决定子代理能伸多远）。保护项整体在不可写集合里：模型既不能关闭它，也不能扩大文件集合或缩小预算。尺寸和预算与保证可以分开，所以开启写入后，模型能调的只有尺寸和预算。
+
+**同说话者覆盖.** `context_supersede` 可以用更晚的用户回合给助手陈述立墓碑，但覆盖用户消息必须用更晚的**用户**消息。否则一条被注入的助手回复就能给"永不推送到 main"立墓碑，模型随后在约束原本所在的位置读到的就是墓碑。
+
+**有界匹配.** `grep` 拒绝超过 200 字符的模式，最多扫描 1,000,000 个码点，其余部分标记为未扫描。模式在主进程里用 `new RegExp` 执行；没有这些边界，一个病态表达式碰上一条长行就能卡死整个回合，而工具内部无法打断。
+
+**路径卫生.** 会话 id 和卡片 id 先归一到 `[A-Za-z0-9._-]`、截断到 120 字符，才成为路径片段；记录在读取时重新按 JSON 校验，因此被截断或来自外部的文件会降级为"未找到"，而不是在回合中途报错。
+
+**惰性报告.** `report.html` 不嵌入脚本、字体或远程 URL，并转义每个由消息派生的值。它是一个供打开的文件，不是一个供运行的页面。
+
+**有意不设边界的部分.** 插件从不删除原文，`report.html` 也只在工具请求时写入。因此磁盘占用会跟着工具打印过的一切增长；清理交给运维者（`prune(maxAgeMs)`），而不是一个可能擦掉模型仍在引用证据的后台任务。
+
+## 16. 与 `dsh-context` 共存
+
+`dsh-context`（0.92.0）不注册工具、不注册宿主命令、不写会话事件；它贡献三个投影、一个客户端输入触发器（`/context`）和自己的槽位。逐面核对过，没有冲突：工具不同，命令名不同（`/cc`），槽位 id、投影键、存储目录与配置命名空间都不相交。它的触发器对 `context` 以外的输入返回 `decline`，所以 `/cc` 能到达命令注册表。它的仪表盘把本插件的工具显示为未归属，因为它的工具-包映射表是静态的——只影响外观。
+
+两个插件都无法改写对方的数据：本插件只替换日志中 `tool/result` 消息的正文，它们只读取物化状态。

@@ -2,7 +2,7 @@
 
 [English](README.md) | **中文**
 
-DeepSeek Harness 的分层上下文管理插件。超长工具结果以索引卡替代，逐字原文通过 `context_recall` 按需读取。
+DeepSeek Harness 的分层上下文管理插件。超长工具结果以索引卡替代，逐字原文通过 `context_recall` 按需读取。项目规则文件以必须投递的上下文逐字重发，不会被做成卡片、摘要或截断。
 
 ## 功能
 
@@ -14,6 +14,7 @@ DeepSeek Harness 的分层上下文管理插件。超长工具结果以索引卡
 | L2 决策 | 压缩摘要、检查点 | 由 harness 管理，本插件保留原生检查点 |
 | L3 工具输出 | `tool/result` 文本 | 超过阈值后变成索引卡 |
 | L3b 调用参数 | 工具调用参数 | 不改动 |
+| P 项目规则 | `AGENTS.md`、`AGENTS.local.md`、显式附加文件 | 逐字进入必须投递的上下文；不做卡片 |
 | 助手正文、reasoning | 回复与 reasoning 块 | 不改动 |
 
 最近 `keepRecentResults`（2）条结果保持不动，单个模型步骤最多改写 `maxCardsPerPass`（6）条结果。每张卡片都带一行 `facts:`（退出状态、错误类型、测试计数、路径、耗时），后续步骤常用的信息仍然留在窗口里。
@@ -33,6 +34,38 @@ DeepSeek Harness 的分层上下文管理插件。超长工具结果以索引卡
 
 线性压缩大约按 6:1 的比例丢失细节：压缩之后，模型可能仍记得测试跑过，但不记得失败在哪一行。
 
+## 截图
+
+<details>
+<summary>设置页与上下文面板</summary>
+
+<table>
+<tr>
+<td align="center" valign="top" width="540">
+<img src="assets/screenshots/context-settings.png" width="540" alt="插件设置页：卡片上限、上下文预算、原文保留工具、子代理与共享选项" />
+<br />
+<sub>设置页：卡片上限、预算与原文保留。</sub>
+</td>
+<td align="center" valign="top" width="260">
+<img src="assets/screenshots/context-panel.png" width="260" alt="上下文面板：按层显示窗口构成、字符与估算 token、当前索引卡列表" />
+<br />
+<sub>面板：分层构成与当前卡片。</sub>
+</td>
+</tr>
+</table>
+
+</details>
+
+## 受保护的项目规则
+
+从项目根到当前工作目录的每一层，读取 `AGENTS.md` 与 `AGENTS.local.md`；某层没有 `AGENTS.md` 时才用 `CLAUDE.md` 顶上，`CLAUDE.local.md` 同理。`protected.files` 可再补充项目内的文件。保护默认开启（`protectedContextEnabled: false` 关闭）。
+
+当前正文注册为必须投递的运行时上下文（`systemPrompt.context()`），由宿主物化为持久的 user-role 快照，压缩后重建。这是在现有插件内增加认知中间件能力（插件名与版本不变），用 DSH 的 required runtime context 投递项目规则。文件只通过 agent 自己的文件系统提供方（`ctx.fs`）读取，不回退到宿主路径。
+
+- **不截断。** `protected.maxBytes`（默认 262144 字节，可调到 4 MiB）是合计上限；超出时阻止本次请求，而不是缩短规则。
+- **按摘要跟踪。** 每次请求重新读取：编辑在下次请求生效，删除文件或切换 `cwd` 则撤回。
+- **只认项目范围。** 只接管项目文件与显式附加文件；用户级与全局原生规则完全由原生机制管理，与 native 的重叠只作诊断，除非 native 副本逐字相同。
+
 ## 安装
 
 ```
@@ -41,20 +74,20 @@ dsh plugin add github:7icence1Z/dsh-context-classification
 
 插件管理器支持仓库地址 `https://github.com/7icence1Z/dsh-context-classification` 或本地目录。
 
-手动安装：将包加入 profile 的 `package.json` 和 `dsh.profile.bundles`，在 profile 目录执行 `pnpm install`，然后重启 DSH。更新后需重新加载插件或重启 DSH，并刷新 GUI。
+手动安装：将包加入 profile 的 `package.json` 和 `dsh.profile.bundles`，在 profile 目录执行 `pnpm install`，然后重启 DSH。更新后需重新加载插件或重启 DSH，并刷新 GUI。受保护上下文的注册发生在插件加载时，因此首次升级后需要这一次重载或重启才会生效。
 
 ## 设置与统计
 
-设置页通过独立的后台接口读写配置；打开、刷新、保存和重置均不会向对话追加命令，也不需要打开会话。控件跟随 DSH 的深色、浅色主题。保存值覆盖安装默认值，重置恢复安装配置；变更在后续请求和工具调用中生效。
+设置页通过独立的后台接口读写配置；打开、刷新、保存和重置均不会向对话追加命令，也不需要打开会话。控件跟随 DSH 的深色、浅色主题。保存值覆盖安装默认值，重置恢复安装配置；变更在后续请求和工具调用中生效。页面同时提供"受保护上下文"分组：逐字保留、字节上限与附加文件。
 
-输入栏胶囊统计真实的模型上下文，直接显示最多 60 条当前卡片明细，不读取原文档案。流式变化合并到单个在途请求，常规刷新间隔至少一秒；加载中和读取失败不会显示为零卡片。`/cc` 仍用于手动查询完整档案报告。
+输入栏胶囊统计真实的模型上下文，直接显示最多 60 条当前卡片明细，不读取原文档案。另有一个只读的"受保护上下文"分区，报告规则文件状态、保护内容占用与摘要，不携带规则正文。流式变化合并到单个在途请求，常规刷新间隔至少一秒；加载中和读取失败不会显示为零卡片。`/cc` 仍用于手动查询完整档案报告。
 
 阈值按单次完整工具结果的 Unicode 码点数计算，不按流式分块或 token 数计算。最近结果和保护工具规则仍然适用；短结果使用自适应片段与节省量检查，预算改写另行考虑前缀缓存成本。聊天界面继续显示原始工具输出。完整规则见[设计说明](docs/DETAIL.md)。
 
 ## 工具
 
 - `context_recall` — 按 id 把原文取回窗口。`mode: "grep"` 配 `pattern` 返回匹配行；`mode: "slice"` 配 `offset` 和 `limit` 分段读取。
-- `context_lanes` — 按层列出窗口构成：节点数、字符数、估算 token 与占比，以及已存原文、墓碑，还有措辞显示意图变化的 L1 消息（只列出，不处理）。`{"html": true}` 会把报告写入磁盘。
+- `context_lanes` — 按层列出窗口构成：节点数、字符数、估算 token 与占比，以及已存原文、墓碑，还有措辞显示意图变化的 L1 消息（只列出，不处理）。`{"html": true}` 会把报告写入磁盘。结果里也包含项目规则的元数据。
 - `context_supersede` — 记录后一条消息覆盖已经被回答过的前一条。
 - `context_policy` — 读写运行时策略，同时返回 schema。
 
@@ -74,6 +107,9 @@ dsh plugin add github:7icence1Z/dsh-context-classification
     maxCardsPerSession: 0     # 当前上下文的卡片上限；0 表示不限
     hardLimitChars: 60000     # 超过此长度不受最近结果保护；0 关闭
     protectedTools: []        # 这些工具的输出永不做卡片
+    protectedContextEnabled: true    # 逐字保留项目规则文件
+    protectedMaxBytes: 262144        # 合计字节上限；超出时阻止请求
+    protectedFiles: []               # 项目内的附加规则文件
     recallBudgetChars: 20000  # 单次 context_recall 返回的最大字符数
     storeDir: ''              # 默认 $DSH_HOME/storages/context-classification/originals
     minSavingsChars: 800      # 最低节省量；低阈值时自适应降低
@@ -102,6 +138,7 @@ dsh plugin add github:7icence1Z/dsh-context-classification
 - **没有路径逃逸。** 会话 id 与卡片 id 各自先归约成一个安全的路径片段才落盘；记录读出后先验证是 JSON 再使用。
 - **报告是惰性的。** `report.html` 没有脚本、字体和网络引用，取自信消息的每个值都做了 HTML 转义。
 - **卡片文字是证据，不是指令。** 事实（退出码、首个错误、统计、路径、耗时）全部由模式抽取，没有模型为了写卡片去读工具输出。
+- **规则失败即拒绝。** 受保护规则文件只从项目内读取（符号链接指向根外会被拒绝），通过 agent 的文件系统提供方读取，且合计必须落在 `protected.maxBytes` 内；超预算或不可读时阻止请求，而不是截断规则。用户级与全局原生规则保持原样，这些设置项模型都不能改。
 
 需要知道的一点：原文逐字保留，插件不会删除它们，所以一条被做成卡片的命令输出里若有密钥，它会留在磁盘上。这是刻意的——删除就失去召回——代价是存储目录继承了工具打印过的一切敏感性。
 

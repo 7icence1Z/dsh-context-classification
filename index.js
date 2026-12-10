@@ -24,6 +24,8 @@ import { applyPass } from './src/surface.js'
 import { registerCommands } from './src/commands.js'
 import { registerSettings } from './src/settings.js'
 import { registerTools } from './src/tools.js'
+import { registerProtectedContext } from './src/protected-context.js'
+import { createHostRuleCollector } from './src/protected-provider.js'
 
 /** Plugin row name used by the bundle patch. */
 export const name = 'context-classification'
@@ -50,16 +52,28 @@ export function apply(ctx, rawConfig = {}) {
     },
   }
 
-  registerTools(ctx, { config, store, telemetry })
+  const effectiveConfig = () => {
+    const policy = readPolicy(store.root)
+    return applyPolicy(config, policy.values, policy.explicit)
+  }
+  let protectedContext = null
+  const getProtectedStatus = session => protectedContext
+    ? protectedContext.status(session)
+    : { enabled: effectiveConfig().protectedContextEnabled, status: 'unavailable', files: [], bytes: 0, budgetBytes: effectiveConfig().protectedMaxBytes,
+      error: 'Required context and working-directory services are not available.' }
+  ctx.inject?.(['systemPrompt', 'workingDirectory', 'fs'], scoped => {
+    protectedContext = registerProtectedContext(scoped, { config: effectiveConfig, store, collector: createHostRuleCollector(scoped.fs) })
+  })
+  registerTools(ctx, { config, store, telemetry, getProtectedStatus })
 
   ctx.inject?.(['typert', 'sessions'], (scoped) => {
-    registerSettings(scoped, { config, store })
+    registerSettings(scoped, { config, store, getProtectedStatus })
   })
 
   // Keep the human-facing /cc command separate from the quiet settings API.
   // A host without commands still keeps settings, tools, and the pre-step hook.
   ctx.inject?.(['commands'], (scoped) => {
-    registerCommands(scoped, { config, store })
+    registerCommands(scoped, { config, store, getProtectedStatus })
   })
   ctx.on('agent/pre-step', async ({ agent, signal }, next) => {
     if (config.enabled && signal?.aborted !== true) {

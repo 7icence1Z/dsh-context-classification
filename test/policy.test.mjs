@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 
 import { resolveConfig } from '../src/config.js'
-import { policyPath, applyPolicy, policyDefaults, policyValuesFor, valuesForConfig, readPolicy, validatePolicyValue, writePolicy } from '../src/policy.js'
+import { policyPath, applyPolicy, MODEL_FORBIDDEN_KEYS, policyDefaults, policyValuesFor, valuesForConfig, readPolicy, validatePolicyValue, writePolicy } from '../src/policy.js'
 import { familyRoot, sessionScope, storeKeyFor } from '../src/scope.js'
 import { OriginalStore } from '../src/store.js'
 import { applyPass } from '../src/surface.js'
@@ -186,4 +186,56 @@ test('policy: sharing "family" gives a grandchild one index with the root, "none
   } finally {
     cleanup()
   }
+})
+
+test('config: protected context defaults come from installation config and are validated', () => {
+  const config = resolveConfig({})
+  assert.equal(config.protectedContextEnabled, true)
+  assert.equal(config.protectedMaxBytes, 262144)
+  assert.deepEqual(config.protectedFiles, [])
+  assert.deepEqual(resolveConfig({ protectedFiles: [' AGENTS.md '] }).protectedFiles, ['AGENTS.md'])
+  assert.throws(() => resolveConfig({ protectedFiles: 'AGENTS.md' }), /array of project-relative paths/)
+  assert.throws(() => resolveConfig({ protectedFiles: [''] }), /must not be empty/)
+  assert.throws(() => resolveConfig({ protectedFiles: ['a\u0000b'] }), /NUL/)
+  assert.throws(() => resolveConfig({ protectedContextEnabled: 'yes' }), /must be a boolean/)
+  assert.throws(() => resolveConfig({ protectedMaxBytes: 512 }), /between 1024 and 4194304/)
+  assert.throws(() => resolveConfig({ protectedMaxBytes: 4194305 }), /between 1024 and 4194304/)
+})
+
+test('policy: protected keys inherit config, map to settings, and stay project-relative', () => {
+  const { root, cleanup } = makeStore()
+  try {
+    const config = resolveConfig({})
+    assert.equal(valuesForConfig(config)['protected.maxBytes'], 262144, 'the settings page inherits the installation default')
+    assert.equal(valuesForConfig(config)['protected.enabled'], true)
+    assert.deepEqual(valuesForConfig(config)['protected.files'], [])
+
+    writePolicy(root, {
+      'protected.enabled': false,
+      'protected.maxBytes': 65536,
+      'protected.files': ['AGENTS.md', ' docs/RULES.md '],
+    })
+    const policy = readPolicy(root)
+    const live = applyPolicy(config, policy.values, policy.explicit)
+    assert.equal(live.protectedContextEnabled, false)
+    assert.equal(live.protectedMaxBytes, 65536)
+    assert.deepEqual(live.protectedFiles, ['AGENTS.md', 'docs/RULES.md'], 'paths are never resolved against a root here')
+    assert.equal(config.protectedContextEnabled, true, 'the installed config stays untouched')
+    assert.deepEqual(applyPolicy(config, policy.values, []).protectedFiles, [], 'an untouched key keeps config')
+  } finally {
+    cleanup()
+  }
+})
+
+test('policy: protected keys are model-forbidden and schema-checked', () => {
+  for (const key of ['protected.enabled', 'protected.maxBytes', 'protected.files']) {
+    assert.ok(MODEL_FORBIDDEN_KEYS.includes(key), `${key} is a guarantee the model may not change`)
+  }
+  assert.throws(() => validatePolicyValue('protected.enabled', 'no'), /true or false/)
+  assert.throws(() => validatePolicyValue('protected.maxBytes', 1023), /between 1024 and 4194304/)
+  assert.throws(() => validatePolicyValue('protected.maxBytes', 4194305), /between 1024 and 4194304/)
+  assert.throws(() => validatePolicyValue('protected.files', ['ok', 3]), /list of project-relative paths/)
+  assert.throws(() => validatePolicyValue('protected.files', ['']), /must not be empty/)
+  assert.throws(() => validatePolicyValue('protected.files', ['a\u0000b']), /must not contain NUL/)
+  assert.deepEqual(validatePolicyValue('protected.files', ['AGENTS.md']), ['AGENTS.md'])
 })

@@ -3,7 +3,7 @@ import { settingsRemoteContribution } from './settings-contract.js'
 import { contextSnapshot } from './commands.js'
 import { POLICY_SCHEMA, readPolicy, writePolicy, validatePolicyValue, valuesForConfig, policyValuesFor } from './policy.js'
 
-export function registerSettings(ctx, { config, store }) {
+export function registerSettings(ctx, { config, store, getProtectedStatus }) {
   const contribution = settingsRemoteContribution()
   const parsePatch = contribution.descriptors[1].parameters[0].codec.create().parse
   const parseSessionId = contribution.descriptors[2].parameters[0].codec.create().parse
@@ -19,9 +19,9 @@ export function registerSettings(ctx, { config, store }) {
       const cached = statusCache.get(session)
       const now = Date.now()
       if (cached && now - cached.at < 1000 && cached.revision.every((value, index) => value === revision[index])) {
-        return cached.snapshot
+        return typeof getProtectedStatus === 'function' ? { ...cached.snapshot, protected: getProtectedStatus(session) } : cached.snapshot
       }
-      const snapshot = contextSnapshot({ config, store }, session, { includeArchive: false })
+      const snapshot = contextSnapshot({ config, store, getProtectedStatus }, session, { includeArchive: false })
       statusCache.set(session, { at: now, revision, snapshot })
       return snapshot
     },
