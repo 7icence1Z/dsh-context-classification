@@ -46,6 +46,7 @@ export const POLICY_SCHEMA = Object.freeze({
   'lanes.cacheAware': { type: 'bool', default: true },
   'lanes.cacheFactor': { type: 'int', min: 1, max: 50, default: 3 },
   'tools.allowPolicyWrites': { type: 'bool', default: false },
+  'lanes.maxSurfaceTokens': { type: 'int', min: 0, max: 2000000, default: 128000 },
 })
 
 /**
@@ -263,6 +264,7 @@ export function applyPolicy(config, values, explicit) {
     cacheAware: pick('lanes.cacheAware') ?? config.cacheAware,
     cacheFactor: pick('lanes.cacheFactor') ?? config.cacheFactor,
     allowPolicyWrites: pick('tools.allowPolicyWrites') ?? config.allowPolicyWrites ?? false,
+    maxSurfaceTokens: pick('lanes.maxSurfaceTokens') ?? config.maxSurfaceTokens,
   }
 }
 
@@ -288,6 +290,7 @@ export function valuesForConfig(config) {
     'lanes.cacheAware': config.cacheAware,
     'lanes.cacheFactor': config.cacheFactor,
     'tools.allowPolicyWrites': config.allowPolicyWrites ?? false,
+    'lanes.maxSurfaceTokens': config.maxSurfaceTokens,
   }
 }
 

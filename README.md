@@ -159,6 +159,8 @@ Both plugins install into one profile without stepping on each other, verified a
 
 Its `/context` is an input trigger that answers `decline` for anything other than that exact word, so `/cc` is never swallowed. Its dashboard will list this plugin's four tools as unattributed because its tool-to-package table is static; that is cosmetic.
 
+
+**Ceiling.** A single turn can call tools hundreds of times, and a per-step card cap alone cannot always keep the surface below the provider's window; when the request is then refused with `context_length_exceeded`, the compaction that follows has the same oversized history to summarize and fails too. `lanes.maxSurfaceTokens` (default 128000) is a measured ceiling on the model-facing surface: when a step finishes above it, the pass runs again with every gate relaxed (threshold 1024, no recent exemption, smaller excerpts, budget share recomputed from the ceiling, cache awareness off) for up to three rounds, still touching tool results only. It is a ceiling, not a promise: cards already written are not re-shrunk, so a session that grew large before the plugin was active stays large — start a fresh session for those.
 ## Limits
 
 - Rewriting a node invalidates the prefix cache from that point on. Rewrites are batched per step and idempotent, so each node is invalidated at most once.

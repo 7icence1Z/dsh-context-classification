@@ -21,6 +21,7 @@ import { applyPolicy, readPolicy } from './src/policy.js'
 import { sessionScope, storeKeyFor } from './src/scope.js'
 import { OriginalStore, defaultStoreRoot } from './src/store.js'
 import { applyPass } from './src/surface.js'
+import { measureSession } from './src/lanes.js'
 import { registerCommands } from './src/commands.js'
 import { registerSettings } from './src/settings.js'
 import { registerTools } from './src/tools.js'
@@ -107,6 +108,41 @@ export function apply(ctx, rawConfig = {}) {
           counters.passes++
           const ids = result.landed.map(card => `${card.id}(${card.tool === '' ? 'tool' : card.tool} ${card.chars}ch)`).join(', ')
           ctx.logger?.info?.(`context-classification: elided ${result.landed.length} tool result(s) [${ids}], ~${result.charsSaved} chars off the surface`)
+        }
+        // Ceiling. One turn can run hundreds of tool calls, and the per-step
+        // cap cannot always keep up: the surface grows past the provider's
+        // window, the request fails with context_length_exceeded, and the
+        // compaction that follows has the same oversized history to summarize,
+        // so it fails too. When the measured surface is over
+        // `maxSurfaceTokens`, rewrite again with every gate relaxed — still
+        // only tool results, still never a user message.
+        if (live.maxSurfaceTokens > 0) {
+          for (let round = 0; round < 3; round++) {
+            const measured = measureSession(agent.session)
+            if (measured.totalTokens <= live.maxSurfaceTokens) break
+            // Pass 2 only rewrites while L3 is above its share of the window,
+            // so the emergency pass moves the share to whatever the ceiling
+            // implies for this surface, and repeats while progress is made.
+            const share = Math.max(5, Math.min(90, Math.floor((live.maxSurfaceTokens / Math.max(1, measured.totalTokens)) * 100)))
+            const emergency = {
+              ...live,
+              thresholdChars: Math.min(live.thresholdChars, 1024),
+              // Smaller excerpts: a card that keeps 800 characters still costs
+              // a window when there are hundreds of them.
+              headChars: Math.min(live.headChars, 160),
+              tailChars: Math.min(live.tailChars, 80),
+              keepRecentResults: 0,
+              maxCardsPerPass: Math.max(live.maxCardsPerPass, 64),
+              l3BudgetShare: share,
+              cacheAware: false,
+            }
+            const rescue = applyPass(agent.session, emergency, store)
+            if (rescue.landed.length === 0) break
+            counters.landed += rescue.landed.length
+            counters.charsSaved += rescue.charsSaved
+            counters.passes++
+            ctx.logger?.info?.(`context-classification: surface over ${live.maxSurfaceTokens} tokens, emergency round elided ${rescue.landed.length} more`)
+          }
         }
       } catch (error) {
         // A rewrite failure must never cost the turn: keep the full result in

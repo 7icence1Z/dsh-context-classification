@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A long turn could grow the model-facing surface past the provider window and be refused with `context_length_exceeded`; the compaction that followed then had the same oversized history to summarize and failed too. The pass now measures the surface after every step and, above `lanes.maxSurfaceTokens`, rewrites again with relaxed gates for up to three rounds. Defaults also tightened: card threshold 4096 -> 2048, recent exemptions 2 -> 1, per-step cap 6 -> 16.
+
 ## 2026-12-10
 
 ### Added

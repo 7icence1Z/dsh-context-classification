@@ -13,15 +13,15 @@ export const DEFAULTS = Object.freeze({
   /** Master switch; false leaves the surface untouched. */
   enabled: true,
   /** Card-ify a text result whose code-point length exceeds this. */
-  thresholdChars: 4096,
+  thresholdChars: 2048,
   /** Leading characters kept verbatim on the card. */
   headChars: 700,
   /** Trailing characters kept verbatim on the card. */
   tailChars: 300,
   /** Newest results left untouched so the model sees the step it just ran. */
-  keepRecentResults: 2,
+  keepRecentResults: 1,
   /** Upper bound on replacements landed during one model step. */
-  maxCardsPerPass: 6,
+  maxCardsPerPass: 16,
   maxCardsPerSession: 0,
   /** Card-ify above this even when the result is still recent; 0 disables. */
   hardLimitChars: 60000,
@@ -33,6 +33,12 @@ export const DEFAULTS = Object.freeze({
   protectedTools: [],
   /** Maximum characters one `context_recall` may return. */
   recallBudgetChars: 20000,
+  /**
+   * Ceiling for the model-facing surface, in estimated tokens. The pass
+   * escalates to an emergency rewrite when the window exceeds it, so a long
+   * turn cannot grow past what the provider accepts. 0 disables the ceiling.
+   */
+  maxSurfaceTokens: 128000,
   /** Originals directory; '' resolves to $DSH_HOME/storages/context-classification. */
   storeDir: '',
   /** Skip the rewrite when it would save fewer characters than this. */
@@ -75,6 +81,7 @@ const NUMBER_FIELDS = [
   'keepRecentResults',
   'maxCardsPerSession',
   'maxCardsPerPass',
+  'maxSurfaceTokens',
   'hardLimitChars',
   'hardLimitHeadChars',
   'hardLimitTailChars',

@@ -9,15 +9,18 @@ import { OriginalStore } from '../src/store.js'
 import { resolveConfig } from '../src/config.js'
 import { readPolicy, writePolicy } from '../src/policy.js'
 import { recallOriginal } from '../src/recall.js'
+import { measureSession } from '../src/lanes.js'
 import { supersede } from '../src/supersede.js'
 import { FakeSession } from './fake-session.mjs'
 
 /** The smallest cordis context that can host this plugin. */
 function fakeContext() {
   const tools = []
+  const handlers = []
   return {
+    handlers,
     tools: { register: definition => { tools.push(definition); return () => {} } },
-    on: () => () => {},
+    on: (name, handler) => { handlers.push([name, handler]); return () => {} },
     logger: { info: () => {}, warn: () => {} },
     tools$: tools,
   }
@@ -98,4 +101,28 @@ test('guards: grep refuses an over-long pattern instead of running it', t => {
   assert.equal(outcome.found, true)
   assert.deepEqual(outcome.matches, [])
   assert.match(outcome.note, /limit/)
+})
+
+test('pressure: an oversized surface is rewritten again until it fits the ceiling', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'cc-pressure-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const config = resolveConfig({
+    storeDir: root,
+    thresholdChars: 4096,
+    keepRecentResults: 2,
+    maxCardsPerPass: 2,
+    maxSurfaceTokens: 7000,
+  })
+  const ctx = fakeContext()
+  apply(ctx, config)
+  const pre = ctx.handlers.find(([name]) => name === 'agent/pre-step')[1]
+  const session = new FakeSession()
+  session.pushUser('go')
+  for (let i = 0; i < 40; i++) session.pushTool('pwsh', `c${i}`, 'x'.repeat(2000) + '\n[exit code: 0]')
+  await pre({ agent: { session }, signal: { aborted: false } }, async () => {})
+  const measured = measureSession(session)
+  assert.ok(measured.totalTokens <= 7000, `still ${measured.totalTokens} tokens over the ceiling`)
+  const kept = session.events.filter(event => event.type === 'user/message'
+    && JSON.stringify(event.data?.content ?? '').includes('"go"'))
+  assert.equal(kept.length, 1, 'the person\'s words are never rewritten')
 })

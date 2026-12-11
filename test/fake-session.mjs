@@ -23,6 +23,8 @@ export class FakeSession {
   constructor(id = 'sess-1') {
     this.id = id
     this.events = []
+    /** seq -> the replacement currently standing in for that node. */
+    this.materialized = new Map()
     this.nodes = []
     this.turn = 1
   }
@@ -32,7 +34,7 @@ export class FakeSession {
   }
 
   eventAt(seq) {
-    return this.events[seq]
+    return this.materialized.get(seq) ?? this.events[seq]
   }
 
   deriveEventMessage(event) {
@@ -74,6 +76,9 @@ export class FakeSession {
     }
     const event = { seq, time: 1_700_000_000_000 + seq, type, data, ...opts }
     this.events.push(event)
+    // A replacement becomes the node anyone reads back, exactly as the real
+    // log does; without this the surface would measure the shadowed text.
+    if (opts?.surfaceOp !== undefined) this.materialized.set(opts.surfaceOp.startSeq, event)
     return event
   }
 
