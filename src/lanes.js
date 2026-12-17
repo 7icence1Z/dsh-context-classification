@@ -21,6 +21,7 @@
  */
 
 import { isCardText } from './cards.js'
+import { cardHeader } from './adaptive.js'
 import { codePointLength, textOf } from './text.js'
 
 /** Ordered lane catalog; the report prints in this order. */
@@ -116,13 +117,14 @@ export function laneOfBlock(block, role, sourceKind) {
  *   tombstoneNodes: number,
  * }} measurement.
  */
-export function measureSession(session) {
+export function measureSession(session, visibleSizes) {
   const totals = new Map(LANES.map(lane => [lane.key, { nodes: 0, chars: 0, tokens: 0 }]))
   let totalChars = 0
   let totalTokens = 0
   let nodes = 0
   let cardNodes = 0
   const surfaceCards = []
+  const retention = { evidence: 0, standard: 0, compact: 0, index: 0, cardChars: 0 }
   let tombstoneNodes = 0
   // "summary" is a catch-all for user-role messages the harness wrote itself. A
   // compaction checkpoint is one of those, but so are goal rounds, schedule
@@ -163,6 +165,12 @@ export function measureSession(session) {
     if (primary === 'cards') {
       cardNodes++
       const header = textOf(message.content).split('\n', 1)[0]
+      const card = message.role === 'tool' && cardHeader(header)
+      if (card) {
+        retention[card.tier]++
+        retention.cardChars += messageChars
+        visibleSizes?.set(card.id, messageChars)
+      }
       const match = /^\[cc-card\s+([^\s\]·]+)[^\]]*\]\s*(.*)$/.exec(header)
       const original = /([\d,]+)\s+chars/.exec(header)
       surfaceCards.push({
@@ -195,7 +203,12 @@ export function measureSession(session) {
   const summaryKinds = [...sourceKinds.entries()]
     .map(([kind, entry]) => ({ kind, nodes: entry.nodes, chars: entry.chars }))
     .sort((a, b) => b.chars - a.chars)
-  return { lanes, totalChars, totalTokens, nodes, cardNodes, tombstoneNodes, summaryKinds, surfaceCards: surfaceCards.slice(-60).reverse() }
+  return { lanes, totalChars, totalTokens, nodes, cardNodes, tombstoneNodes, summaryKinds, retention, surfaceCards: surfaceCards.slice(-60).reverse() }
+}
+
+export function adaptiveStatus(measurement, live) {
+  return { enabled: Boolean(live.enabled && live.adaptiveCards), budgetShare: live.cardBudgetShare,
+    totalChars: measurement.totalChars, ...measurement.retention }
 }
 
 /**

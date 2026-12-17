@@ -12,6 +12,22 @@ import { applyPass } from '../src/surface.js'
 
 import { FakeSession } from './fake-session.mjs'
 
+test('adaptive cards inherit installed settings and accept independent budget and mode overrides', () => {
+  const defaults = resolveConfig()
+  assert.equal(defaults.adaptiveCards, true)
+  assert.equal(defaults.cardBudgetShare, 15)
+  const config = resolveConfig({ adaptiveCards: false, cardBudgetShare: 37 })
+  const inherited = applyPolicy(config, policyDefaults(), [])
+  assert.equal(inherited.adaptiveCards, false)
+  assert.equal(valuesForConfig(inherited)['cards.budgetShare'], 37)
+  const overrides = { 'cards.adaptive': true, 'cards.budgetShare': 0 }
+  const live = applyPolicy(config, overrides, Object.keys(overrides))
+  assert.equal(live.adaptiveCards, true)
+  assert.equal(live.cardBudgetShare, 0)
+  for (const cardBudgetShare of [-1, 101, 1.5]) assert.throws(() => resolveConfig({ cardBudgetShare }))
+  assert.throws(() => resolveConfig({ adaptiveCards: 1 }))
+})
+
 function makeStore() {
   const root = mkdtempSync(join(tmpdir(), 'cc-policy-'))
   return { store: new OriginalStore(root).ensure(), root, cleanup: () => rmSync(root, { recursive: true, force: true }) }

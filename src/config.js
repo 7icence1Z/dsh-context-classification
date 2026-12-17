@@ -14,6 +14,10 @@ export const DEFAULTS = Object.freeze({
   enabled: true,
   /** Card-ify a text result whose code-point length exceeds this. */
   thresholdChars: 2048,
+  /** Prioritize task evidence and failures within the existing size limits. */
+  adaptiveCards: true,
+  /** Soft share of visible characters taken by tool cards, 0 disables reductions. */
+  cardBudgetShare: 15,
   /** Leading characters kept verbatim on the card. */
   headChars: 700,
   /** Trailing characters kept verbatim on the card. */
@@ -76,6 +80,7 @@ export const DEFAULTS = Object.freeze({
 
 const NUMBER_FIELDS = [
   'thresholdChars',
+  'cardBudgetShare',
   'headChars',
   'tailChars',
   'keepRecentResults',
@@ -150,7 +155,7 @@ export function resolveConfig(raw = {}) {
   }
 
   const config = { ...DEFAULTS }
-  for (const key of ['enabled', 'l1Anchors', 'cacheAware', 'protectedContextEnabled']) {
+  for (const key of ['enabled', 'l1Anchors', 'cacheAware', 'protectedContextEnabled', 'adaptiveCards']) {
     if (raw[key] === undefined) continue
     if (typeof raw[key] !== 'boolean') throw new Error(`context-classification: \`${key}\` must be a boolean`)
     config[key] = raw[key]
@@ -158,6 +163,7 @@ export function resolveConfig(raw = {}) {
   for (const key of NUMBER_FIELDS) {
     if (raw[key] !== undefined) config[key] = requireInteger(key, raw[key], 0)
   }
+  if (config.cardBudgetShare > 100) throw new Error('context-classification: `cardBudgetShare` must be between 0 and 100')
   if (config.protectedMaxBytes < 1024 || config.protectedMaxBytes > 4194304) {
     throw new Error(
       `context-classification: \`protectedMaxBytes\` must be between 1024 and 4194304 bytes (got ${config.protectedMaxBytes})`,

@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## 2026-12-17
+
+### Added
+
+- Rank eligible tool results locally and retain diagnostic lines and task-specific evidence inside the excerpt budget.
+- Shorten exact repeats and older standard cards while keeping each original available under its own recall ID.
+- Add adaptive card settings, a soft card budget, tier counts and session-local feedback from successful recalls.
+- Document the settings in English and Chinese and include a reproducible 60-result replay that checks diagnostic visibility and recovery of every original.
+- Exercise card reductions against real DSH sessions and support both current and earlier session constructors in the integration harness.
 
 ### Fixed
 

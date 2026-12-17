@@ -6,7 +6,7 @@ Typed context management for DeepSeek Harness. Oversized tool results are replac
 
 ## Behavior
 
-Before a model request, eligible tool results above `thresholdChars` (4096 Unicode code points by default) are replaced by cards. Excerpts retain up to `headChars` (700) leading and `tailChars` (300) trailing characters, with shorter excerpts for small results.
+Before a model request, eligible tool results above `thresholdChars` (2048 Unicode code points by default) become cards. The default excerpt budget is 700 leading and 300 trailing characters. Adaptive cards can spend part of that budget on an error or a match for the latest user request in the middle of a long result.
 
 | lane | holds | policy |
 |---|---|---|
@@ -17,9 +17,29 @@ Before a model request, eligible tool results above `thresholdChars` (4096 Unico
 | P project rules | `AGENTS.md`, `AGENTS.local.md`, explicit extras | verbatim required context; never carded |
 | assistant prose, reasoning | replies, reasoning blocks | untouched |
 
-The newest `keepRecentResults` (2) results stay untouched, and one model step rewrites at most `maxCardsPerPass` (6) results. Every card carries a `facts:` line — exit status, error class, test tally, paths, duration — so the details a later step usually needs stay in the window.
+An ordinary pass protects the newest result and rewrites up to 16 results. Hard limits and emergency passes can override recency. Cards can include exit status, errors, test counts, paths and duration.
 
-`context_supersede` records that a later message overrides an earlier one. The message retains its position and order; its text becomes a tombstone referencing the replacement and archived original.
+### Adaptive cards
+
+`cards.adaptive` defaults to on. Local rules prioritize keeping failures, test results and matches for filenames, identifiers or quoted terms in the latest user request. Exact repeats in a batch keep separate recall IDs. The panel counts evidence, standard, compact and index cards.
+
+`cards.budgetShare` sets a soft target of 15% of visible characters for tool cards. Above it, older standard cards may shrink once. Evidence, recent results and recently recalled originals get priority. Original text stays available by the same ID. Set the share to `0` to disable this second pass, or turn off adaptive cards to use the original size policy for future results.
+
+For example, if a build log contains `ERROR: validation failed` halfway through, an evidence card can retain the following stack frame. Use the ID on the card to retrieve more context with `context_recall {"id":"r42"}`. The settings page uses `cards.adaptive` and `cards.budgetShare`. The corresponding installation keys are `adaptiveCards` and `cardBudgetShare`.
+
+### Synthetic replay
+
+The regression test replays 60 verbose tool results with one failure in the middle of a log. Both modes preserved all 60 originals. The adaptive card also kept the failing line visible.
+
+| Metric | Size policy | Adaptive cards |
+|---|---:|---:|
+| Characters in visible tool cards | 76,084 | 7,083 |
+| Estimated tokens across the visible conversation | 22,878 | 3,694 |
+| Failing frame `parser.js:724` visible | No | Yes |
+
+Run `node --test test/adaptive.test.mjs` from the checkout to reproduce the comparison. These figures describe this repetitive fixture. Results vary with the mix of tools and the amount of diagnostic text.
+
+### Earlier session measurements
 
 Measured on 120 real sessions, 735 turns and 487 compactions:
 
@@ -32,7 +52,11 @@ Measured on 120 real sessions, 735 turns and 487 compactions:
 | compaction summaries | 3.6% |
 | assistant prose | 2.0% |
 
-Linear compaction reduces detail at roughly 6:1: after a compaction the model may still know that tests ran, but not which line failed.
+The table describes where context space went in those sessions. The synthetic replay above measures the effect of adaptive cards separately.
+
+### Superseded messages
+
+`context_supersede` records that a later message overrides an earlier one. The message keeps its position in the conversation and links to the replacement and archived original.
 
 ## Screenshots
 
@@ -99,11 +123,13 @@ A representative configuration:
 - id: context-classification
   config:
     enabled: true
-    thresholdChars: 4096      # card-ify text results larger than this
+    thresholdChars: 2048      # card-ify text results larger than this
+    adaptiveCards: true       # rank eligible results and select evidence locally
+    cardBudgetShare: 15       # soft target for tool cards, 0 disables further reductions
     headChars: 700            # characters kept at the start of the card
     tailChars: 300            # characters kept at the end of the card
-    keepRecentResults: 2      # newest results left untouched
-    maxCardsPerPass: 6        # bound rewrites per model step
+    keepRecentResults: 1      # newest results left untouched
+    maxCardsPerPass: 16       # bound rewrites per ordinary pass
     maxCardsPerSession: 0     # max cards on the current surface; 0 means unlimited
     hardLimitChars: 60000     # bypass recent-result protection above this; 0 disables
     protectedTools: []        # tool names whose output is never card-ified
@@ -163,7 +189,7 @@ Its `/context` is an input trigger that answers `decline` for anything other tha
 **Ceiling.** A single turn can call tools hundreds of times, and a per-step card cap alone cannot always keep the surface below the provider's window; when the request is then refused with `context_length_exceeded`, the compaction that follows has the same oversized history to summarize and fails too. `lanes.maxSurfaceTokens` (default 128000) is a measured ceiling on the model-facing surface: when a step finishes above it, the pass runs again with every gate relaxed (threshold 1024, no recent exemption, smaller excerpts, budget share recomputed from the ceiling, cache awareness off) for up to three rounds, still touching tool results only. It is a ceiling, not a promise: cards already written are not re-shrunk, so a session that grew large before the plugin was active stays large — start a fresh session for those.
 ## Limits
 
-- Rewriting a node invalidates the prefix cache from that point on. Rewrites are batched per step and idempotent, so each node is invalidated at most once.
+- Rewriting a node invalidates the prefix cache from that point on. Reductions are batched and an existing standard card can shrink at most once.
 - Token counts in `context_lanes` are estimates, not tokenizer output.
 - `context_recall` returns at most `recallBudgetChars` characters; raise it for very large originals.
 - Stored originals are not cleaned up automatically. The store grows with what tools print; delete a session directory or use store.prune(maxAgeMs) yourself.

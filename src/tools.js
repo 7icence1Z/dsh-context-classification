@@ -9,7 +9,8 @@
  */
 
 import { recallOriginal } from './recall.js'
-import { formatReport, measureSession } from './lanes.js'
+import { adaptiveStatus, formatReport, measureSession } from './lanes.js'
+import { noteRecall } from './adaptive.js'
 import { staleCandidates, supersede } from './supersede.js'
 import { POLICY_SCHEMA, MODEL_FORBIDDEN_KEYS, applyPolicy, valuesForConfig, policyPath as policyPathOf, readPolicy, writePolicy } from './policy.js'
 import { renderReportHtml } from './report.js'
@@ -168,7 +169,10 @@ export function registerTools(ctx, { config, store, telemetry, getProtectedStatu
         return lossless({ id: args?.id, found: false, note: 'policy: recall is disabled for subagents (subagents.allowRecall)' })
       }
       const family = live.policy?.['sharing.scope'] === 'family' ? live.storeKey : null
-      return lossless(recallOriginal(store, live.storeKey, args, { budgetChars: live.recallBudgetChars, family }))
+      const value = recallOriginal(store, live.storeKey, args, { budgetChars: live.recallBudgetChars, family })
+      if (live.adaptiveCards && value.found && value.source === 'local' && (value.text || value.matches?.length)
+          && live.storeKey === String(session.id)) noteRecall(session, value.id)
+      return lossless(value)
     },
   })
 
@@ -245,6 +249,7 @@ export function registerTools(ctx, { config, store, telemetry, getProtectedStatu
           storeRoot: { type: 'string' },
           enabled: { type: 'boolean' },
           protected: { type: 'object', additionalProperties: true },
+          adaptive: { type: 'object', additionalProperties: true },
         },
         required: ['nodes', 'totalChars', 'lanes'],
         additionalProperties: true,
@@ -268,7 +273,8 @@ export function registerTools(ctx, { config, store, telemetry, getProtectedStatu
             enabled: value.enabled,
             stale: value.staleCandidates ?? [],
           },
-        ) + (value.protected ? '\nprotected context: ' + JSON.stringify(value.protected) : ''),
+        ) + (value.adaptive?.enabled ? '\ncard retention: ' + JSON.stringify(value.adaptive) : '')
+          + (value.protected ? '\nprotected context: ' + JSON.stringify(value.protected) : ''),
       }],
     },
     isConcurrencySafe: () => true,
@@ -276,9 +282,11 @@ export function registerTools(ctx, { config, store, telemetry, getProtectedStatu
       const session = exec.agent?.session
       if (session === undefined) throw new Error('context_lanes needs a calling agent session; it cannot run outside one')
       const live = liveFor(session)
-      const measurement = measureSession(session)
+      const visibleSizes = new Map()
+      const measurement = measureSession(session, visibleSizes)
       const counts = telemetry.stats()
-      const ledger = store.ledger(live.storeKey, 400)
+      const ledger = store.ledger(live.storeKey, 400).map(card => live.storeKey === String(session.id) && visibleSizes.has(card.id)
+        ? { ...card, cardChars: visibleSizes.get(card.id) } : card)
       const reportPath = args?.html === true
         ? writeReport({
           measurement,
@@ -293,6 +301,7 @@ export function registerTools(ctx, { config, store, telemetry, getProtectedStatu
         : ''
       return lossless({
         ...measurement,
+        adaptive: adaptiveStatus(measurement, live),
         ...(typeof getProtectedStatus === 'function' ? { protected: getProtectedStatus(session) } : {}),
         stored: store.inventory(live.storeKey),
         cardLedger: args?.cards === true ? ledger.slice(0, 40) : [],

@@ -12,6 +12,7 @@
  */
 
 import { familyRoot } from './scope.js'
+import { adaptiveCard, cardHeader, focusTerms, importance, reductions } from './adaptive.js'
 import { CARD_OVERHEAD_CHARS } from './config.js'
 import { buildCard, cardId, isCardText } from './cards.js'
 import { codePointLength, lineCount, textOf } from './text.js'
@@ -107,11 +108,12 @@ export function decide(input) {
  * @param {object} session live session.
  * @returns {{ all: number, tool: number }} character counts.
  */
-function surfaceChars(session) {
+function surfaceChars(session, suffixes) {
   const nodes = Array.isArray(session?.surface?.nodes) ? [...session.surface.nodes] : []
   let all = 0
   let tool = 0
-  for (const seq of nodes) {
+  let cards = 0
+  for (const seq of nodes.reverse()) {
     let event
     try {
       event = session.eventAt(seq)
@@ -125,11 +127,25 @@ function surfaceChars(session) {
       continue
     }
     if (message === null || message === undefined) continue
-    const chars = codePointLength(textOf(message.content))
+    const text = textOf(message.content)
+    const chars = codePointLength(text)
+    if (suffixes && message.role === 'tool' && isCardText(text)) suffixes.set(seq, all)
     all += chars
-    if (message.role === 'tool') tool += chars
+    if (message.role === 'tool') {
+      tool += chars
+      if (cardHeader(text)) cards += chars
+    }
   }
-  return { all, tool }
+  return { all, tool, cards }
+}
+
+function replaceText(session, { seq, event, message }, text) {
+  const rich = Array.isArray(message.content) ? message.content.filter(block => block?.type !== 'text') : []
+  session.append(
+    'tool/result',
+    { ...event.data, message: { ...event.data.message, content: [{ type: 'text', text }, ...rich] } },
+    { surfaceOp: { op: 'replace', startSeq: seq, endSeq: seq }, sourceEventSeqs: [seq] },
+  )
 }
 
 /**
@@ -172,7 +188,7 @@ export function applyPass(session, config, store, clock = { now: () => Date.now(
   /** Cards already on the surface, for the per-session cap. */
   let cardsOnSurface = 0
 
-  const land = ({ seq, event, message, tool, text, headChars, tailChars, reason, savingsFloor = config.minSavingsChars }) => {
+  const land = ({ seq, event, message, tool, text, headChars, tailChars, reason, rank, duplicate, savingsFloor = config.minSavingsChars }) => {
     if (acc.landed.length >= config.maxCardsPerPass) return 0
     if (config.maxCardsPerSession > 0 && cardsOnSurface >= config.maxCardsPerSession) {
       acc.skipped.push({ seq, reason: 'session card limit reached' })
@@ -181,7 +197,8 @@ export function applyPass(session, config, store, clock = { now: () => Date.now(
     const id = cardId(seq)
     const chars = codePointLength(text)
     const lines = lineCount(text)
-    const cardText = buildCard({
+    const adaptive = rank && adaptiveCard({ id, tool, chars, lines, text, headChars, tailChars, rank, duplicate })
+    const cardText = adaptive?.text ?? buildCard({
       id,
       tool,
       chars,
@@ -227,14 +244,10 @@ export function applyPass(session, config, store, clock = { now: () => Date.now(
     })
     // Non-text blocks (images, structured payloads) stay visible after the
     // card: the lane only elides text it can give back verbatim.
-    const rich = Array.isArray(message.content) ? message.content.filter(block => block?.type !== 'text') : []
-    session.append(
-      'tool/result',
-      { ...event.data, message: { ...event.data.message, content: [{ type: 'text', text: cardText }, ...rich] } },
-      { surfaceOp: { op: 'replace', startSeq: seq, endSeq: seq }, sourceEventSeqs: [seq] },
-    )
+    replaceText(session, { seq, event, message }, cardText)
     cardsOnSurface += 1
-    acc.landed.push({ id, seq, tool, chars, cardChars, turn: event.data?.turn ?? null, reason })
+    acc.landed.push({ id, seq, tool, chars, cardChars, turn: event.data?.turn ?? null, reason,
+      ...(rank && { tier: adaptive.tier, importance: rank.score, signals: rank.reasons }) })
     acc.charsSaved += saved
     return saved
   }
@@ -269,23 +282,54 @@ export function applyPass(session, config, store, clock = { now: () => Date.now(
     if (text !== undefined && isCardText(text)) cardsOnSurface += 1
   }
 
-  // Pass 1 — outliers: one result is bigger than a human would ever re-read.
-  for (let index = 0; index < totals; index++) {
-    if (acc.landed.length >= config.maxCardsPerPass) break
+  // Rank within each pass; never move the actual tool calls on the surface.
+  const terms = config.adaptiveCards ? focusTerms(session) : []
+  const entries = []
+  const seen = new Map()
+  const bySeq = new Map()
+  for (let index = totals - 1; index >= 0; index--) {
     const { seq, event } = candidates[index]
     const found = read(seq, event)
-    if (found === null) continue
+    if (!found) continue
+    found.age = totals - 1 - index
+    if (config.adaptiveCards && !isCardText(found.text) && !config.protectedTools.includes(found.tool)) {
+      // Use exact equality within this pass. Keep the last occurrence of each
+      // outcome, and never conflate a success with an error or a rich result.
+      if (found.tool && Array.isArray(found.message.content) && found.message.content.every(block => block?.type === 'text')) {
+        const key = `${found.message.isError === true}:${found.tool}`
+        const texts = seen.get(key) ?? new Set()
+        found.duplicate = texts.has(found.text)
+        texts.add(found.text)
+        seen.set(key, texts)
+      }
+      found.rank = importance(found, terms)
+    }
+    entries.push(found)
+    bySeq.set(seq, found)
+  }
+  entries.reverse()
+  const pending = []
+  for (const found of entries) {
+    const { seq } = found
     const verdict = decide({
       text: found.text,
       isError: found.message.isError === true,
       tool: found.tool,
-      indexFromEnd: totals - 1 - index,
+      indexFromEnd: found.age,
       config,
     })
     if (!verdict.cardify) {
       acc.skipped.push({ seq, reason: verdict.reason })
       continue
     }
+    pending.push({ found, verdict })
+  }
+  if (config.adaptiveCards) pending.sort((a, b) => {
+    const hard = Number(b.verdict.reason === 'above hard limit') - Number(a.verdict.reason === 'above hard limit')
+    return hard || a.found.rank.score - b.found.rank.score || b.verdict.savings - a.verdict.savings
+  })
+  for (const { found, verdict } of pending) {
+    if (acc.landed.length >= config.maxCardsPerPass) break
     land({ ...found, headChars: verdict.headChars, tailChars: verdict.tailChars, savingsFloor: verdict.savingsFloor, reason: 'above threshold' })
   }
 
@@ -315,7 +359,11 @@ export function applyPass(session, config, store, clock = { now: () => Date.now(
       for (let index = fresh.length - 1; index >= 0; index--) {
         tailChars[index] = tailChars[index + 1] + estimates[index]
       }
-      for (let index = 0; index < fresh.length && over > 0; index++) {
+      const order = fresh.map((item, index) => ({ index, rank: bySeq.get(item.seq)?.rank }))
+      if (config.adaptiveCards) order.sort((a, b) => (a.rank?.score ?? 101) - (b.rank?.score ?? 101)
+        || estimates[b.index] - estimates[a.index])
+      for (const { index } of order) {
+        if (over <= 0) break
         if (acc.landed.length >= config.maxCardsPerPass) break
         if (fresh.length - 1 - index < config.keepRecentResults) continue
         const { seq, event } = fresh[index]
@@ -334,11 +382,26 @@ export function applyPass(session, config, store, clock = { now: () => Date.now(
           acc.skipped.push({ seq, reason: 'cache: tail larger than the saving' })
           continue
         }
-        const saved = land({ seq, event, message, tool, text, headChars: 0, tailChars: 0, reason: 'over L3 budget' })
+        const saved = land({ ...bySeq.get(seq), seq, event, message, tool, text, headChars: 0, tailChars: 0, reason: 'over L3 budget' })
         if (saved > 0) over -= saved
       }
     }
   }
 
+  // Revisit only cards that existed at entry. New cards have a full request
+  // to be useful, and reductions never create another original or recall id.
+  if (config.adaptiveCards && config.cardBudgetShare > 0 && acc.landed.length < config.maxCardsPerPass
+      && entries.some(entry => isCardText(entry.text))) {
+    const suffixes = new Map()
+    const { all, cards } = surfaceChars(session, suffixes)
+    const plans = reductions(session, entries, config, store, terms, { total: all, used: cards, suffixes,
+      remaining: config.maxCardsPerPass - acc.landed.length })
+    for (const { entry, id, tier, next, saved, rank } of plans) {
+      replaceText(session, entry, next)
+      acc.charsSaved += saved
+      acc.landed.push({ id, seq: entry.seq, tool: entry.tool, chars: codePointLength(entry.text), cardChars: codePointLength(next),
+        turn: entry.event.data?.turn ?? null, reason: 'over card budget', tier, importance: rank.score, signals: rank.reasons })
+    }
+  }
   return acc
 }

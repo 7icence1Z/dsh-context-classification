@@ -31,6 +31,8 @@ window.__ModuleLoader__.load({
       'protected.enabled': true,
       'protected.maxBytes': 262144,
       'protected.files': [],
+      'cards.adaptive': true,
+      'cards.budgetShare': 15,
       'cards.maxPerStep': 6,
       'cards.maxPerSession': 0,
       'cards.maxChars': 1200,
@@ -70,6 +72,18 @@ window.__ModuleLoader__.load({
         "Additional rule files",
         "项目内的相对路径 JSON 数组；由宿主按当前项目解析。",
         "JSON array of project-relative paths; the host resolves them against the current project."
+      ],
+      "cards.adaptive": [
+        "自适应卡片",
+        "Adaptive cards",
+        "保留尺寸限制，优先摘录错误和当前任务相关的片段，精简重复结果。",
+        "Keep size limits, prioritize errors and task details, and shorten repeated results."
+      ],
+      "cards.budgetShare": [
+        "工具卡片占比目标（%）",
+        "Target tool card share (%)",
+        "自适应模式下，卡片超出可见文字的目标占比时会尝试精简旧卡片。设为 0 可关闭二次精简。",
+        "Adaptive mode can shorten older cards above this share of visible characters. Set to 0 to disable further reductions."
       ],
       "cards.maxPerStep": [
         "每次请求的卡片上限",
@@ -213,6 +227,7 @@ window.__ModuleLoader__.load({
         'settings.failed': 'The context data could not be read',
         'settings.readFailed': 'Read failed',
         'settings.invalidNumber': 'Enter a valid non-negative whole number.',
+        'settings.invalidShare': 'Enter a percentage from 0 to 100.',
         'settings.invalidArray': 'Enter a valid JSON array of strings.',
         'settings.saving': 'Saving…',
         'settings.unsaved': 'Unsaved changes',
@@ -253,6 +268,7 @@ window.__ModuleLoader__.load({
         'settings.failed': '上下文数据读取失败',
         'settings.readFailed': '读取失败',
         'settings.invalidNumber': '请输入有效的非负整数。',
+        'settings.invalidShare': '请输入 0 到 100 之间的百分比。',
         'settings.invalidArray': '请输入有效的 JSON 字符串数组。',
         'settings.saving': '正在保存…',
         'settings.unsaved': '有尚未保存的更改',
@@ -429,6 +445,7 @@ window.__ModuleLoader__.load({
         // Verbatim, because the panel only displays it: an old Host has no such
         // field and the panel then renders no section at all.
         protected: snapshot.protected && typeof snapshot.protected === 'object' ? snapshot.protected : undefined,
+        adaptive: snapshot.adaptive && typeof snapshot.adaptive === 'object' ? snapshot.adaptive : undefined,
       }
     }
 
@@ -610,6 +627,22 @@ window.__ModuleLoader__.load({
         child)
     }
 
+    function adaptiveSection(lang, entry) {
+      if (!entry) return null
+      var zh = lang === 'zh'
+      var title = zh ? '工具卡片占比' : 'Tool card share'
+      var shareText = percent(entry.cardChars, entry.totalChars)
+      var target = !entry.enabled ? (zh ? '自适应已关闭' : 'Adaptive mode off')
+        : entry.budgetShare === 0 ? (zh ? '二次精简已关闭' : 'Further reductions off')
+        : (zh ? '目标 ' : 'Target ') + num(entry.budgetShare) + '%'
+      var labels = zh ? ['证据', '标准', '精简', '索引'] : ['Evidence', 'Standard', 'Compact', 'Index']
+      return block(title + ' · ' + shareText, h('div', null,
+        h('div', { className: 'cc-dim' }, num(entry.cardChars) + (zh ? ' 字符 · ' : ' chars · ') + target),
+        h('div', { className: 'cc-rows' }, ['evidence', 'standard', 'compact', 'index'].map(function (key, index) {
+          return h('span', { key: key }, labels[index] + ' ' + num(entry[key]))
+        }))))
+    }
+
     function PanelBody(props) {
       var snapshot = props.snapshot
       var t = props.t
@@ -623,6 +656,7 @@ window.__ModuleLoader__.load({
           h('span', { className: 'cc-dim' }, num(snapshot.totalChars) + ' chars'),
           h('span', { className: 'cc-dim' }, '~' + num(snapshot.totalTokens) + ' tok')),
         protectedSection(t, props.lang, snapshot.protected),
+        adaptiveSection(props.lang, snapshot.adaptive),
         block(t('panel.lanes'), h(LaneTable, { snapshot: snapshot })),
         (snapshot.kinds || []).length > 0 ? block(t('panel.kinds'), h(KindRows, { kinds: snapshot.kinds })) : null,
         block(t('panel.cards') + ' · ' + snapshot.cardCount, h('div', null,
@@ -1091,6 +1125,10 @@ window.__ModuleLoader__.load({
             return
           }
           next = Number(draft)
+          if (key === 'cards.budgetShare' && next > 100) {
+            setError(props.t('settings.invalidShare'))
+            return
+          }
         } else {
           try { next = JSON.parse(draft) } catch { next = null }
           if (!Array.isArray(next) || !next.every(function (item) { return typeof item === 'string' })) {
@@ -1191,6 +1229,8 @@ window.__ModuleLoader__.load({
           'protected.enabled': 'protectedContextEnabled',
           'protected.maxBytes': 'protectedMaxBytes',
           'protected.files': 'protectedFiles',
+          'cards.adaptive': 'adaptiveCards',
+          'cards.budgetShare': 'cardBudgetShare',
           'cards.maxPerStep': 'maxCardsPerPass',
           'cards.maxPerSession': 'maxCardsPerSession',
           'cards.maxChars': 'maxCardChars',

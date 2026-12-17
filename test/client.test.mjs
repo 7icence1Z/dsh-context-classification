@@ -468,6 +468,8 @@ const INTERNAL_POLICY_NAMES = Object.freeze({
   'protected.enabled': 'protectedContextEnabled',
   'protected.maxBytes': 'protectedMaxBytes',
   'protected.files': 'protectedFiles',
+  'cards.adaptive': 'adaptiveCards',
+  'cards.budgetShare': 'cardBudgetShare',
   'cards.maxPerStep': 'maxCardsPerPass',
   'cards.maxPerSession': 'maxCardsPerSession',
   'cards.maxChars': 'headChars',
@@ -740,6 +742,25 @@ test('settings: a failed write shows the error and keeps the draft', async () =>
   assert.equal(rowStatus(settings, 'cards.maxChars'), 'Unsaved changes')
   assert.equal(findInput(settings, 'cards.maxChars').props.disabled, false, 'busy cleared after the failure')
   assert.equal(world.policy['cards.maxChars'], 1000, 'the failed write changed nothing')
+})
+
+test('settings: card budget rejects percentages above 100, accepts zero and resets independently', async () => {
+  const key = 'cards.budgetShare'
+  const defaults = { [key]: 15, 'cards.adaptive': true }
+  const world = await mountLoadedSettings({ policy: { ...defaults }, defaults, explicit: [] })
+  const settings = world.settings
+  assert.ok(settingsRow(settings, 'cards.adaptive'))
+  typeDraft(settings, key, '101')
+  pressEnter(settings, key)
+  assert.match(rowError(settings, key), /0 to 100/)
+  assert.equal(world.writes.length, 0)
+  typeDraft(settings, key, '0')
+  pressEnter(settings, key)
+  await settle(settings, () => world.writes.length === 1 && !rowButtons(settings, key)[1].props.disabled, 'saved zero')
+  assert.equal(world.policy[key], 0)
+  clickNode(settings, rowButtons(settings, key)[1])
+  await settle(settings, () => world.writes.length === 2 && inputValue(settings, key) === '15', 'reset budget')
+  assert.equal(world.policy['cards.adaptive'], true)
 })
 
 test('settings: a successful number can be reset to its fallback', async () => {
@@ -1556,4 +1577,27 @@ test('dock: the protected section is read-only, truncates paths, and never inven
   legacy.calls[1].gate.resolve({ ok: true, value: dockSnapshot() })
   await drainDock(legacy)
   assert.doesNotMatch(textContent(legacy.renderer.tree), /Protected context/)
+  assert.doesNotMatch(textContent(legacy.renderer.tree), /Tool card share/)
+})
+
+test('adaptive panel shows counts, share and disabled states without rendering arbitrary fields', async () => {
+  for (const [enabled, budgetShare, expected] of [[true, 15, /Target 15%/], [true, 0, /Further reductions off/], [false, 15, /Adaptive mode off/]]) {
+    const world = mountDockWorld()
+    const adaptive = { enabled, budgetShare, cardChars: 250, totalChars: 1000, evidence: 2, standard: 4, compact: 3, index: 1, text: 'hidden fixture' }
+    const result = { ok: true, value: { ...dockSnapshot(), adaptive } }
+    await drainDock(world)
+    world.calls[0].gate.resolve(result)
+    await drainDock(world)
+    dockButton(world).props.onClick()
+    world.renderer.flush()
+    await drainDock(world)
+    world.calls[1].gate.resolve(result)
+    await drainDock(world)
+    const visible = textContent(world.renderer.tree)
+    assert.match(visible, /Tool card share · 25%/)
+    assert.match(visible, /Evidence 2/)
+    assert.match(visible, /Index 1/)
+    assert.match(visible, expected)
+    assert.doesNotMatch(visible, /hidden fixture/)
+  }
 })

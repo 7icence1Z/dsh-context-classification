@@ -8,7 +8,7 @@
  * @module dsh-context-classification/commands
  */
 
-import { measureSession } from './lanes.js'
+import { adaptiveStatus, measureSession } from './lanes.js'
 import { applyPolicy, valuesForConfig, readPolicy, writePolicy } from './policy.js'
 import { storeKeyFor } from './scope.js'
 
@@ -28,16 +28,18 @@ export function contextSnapshot(api, session, { includeArchive = true } = {}) {
     ...applyPolicy(config, policy.values, policy.explicit),
     storeKey: storeKeyFor(store.root, session, { 'sharing.scope': policy.values['sharing.scope'] }),
   }
-  const measurement = measureSession(session)
+  const visibleSizes = includeArchive && live.storeKey === String(session.id) ? new Map() : undefined
+  const measurement = measureSession(session, visibleSizes)
   const cards = includeArchive ? store.ledger(live.storeKey, 60).map(card => ({
     id: card.id,
     tool: card.tool,
     chars: card.chars,
-    cardChars: card.cardChars,
+    cardChars: visibleSizes?.get(card.id) ?? card.cardChars,
   })) : measurement.surfaceCards
   return {
     storeKey: live.storeKey,
     nodes: measurement.nodes,
+    adaptive: adaptiveStatus(measurement, live),
     totalChars: measurement.totalChars,
     totalTokens: measurement.totalTokens,
     cardNodes: measurement.cardNodes,
