@@ -68,10 +68,11 @@ export function recallOriginal(store, sessionId, request, limits) {
     return { id, found: false, note: `"${id}" is not a card id; copy it from a card line "[cc-card r4213]"` }
   }
   const hit = store.load(sessionId, id, { family: limits.family ?? null })
+  if (hit?.integrity === 'invalid') return { id, found: false, integrity: 'invalid', note: 'archive unreadable or integrity check failed' }
   if (hit === null) {
     return {
       id,
-      found: false,
+      found: false, integrity: 'missing',
       note: 'no stored original for this id in this session; it was never elided, or its store was pruned',
     }
   }
@@ -79,6 +80,10 @@ export function recallOriginal(store, sessionId, request, limits) {
   const kind = typeof record.kind === 'string' ? record.kind : 'tool'
   const fullText = typeof record.text === 'string' ? record.text : ''
   const chars = codePointLength(fullText)
+  if (request.mode === 'verify') {
+    const integrity = hit.integrity ?? 'legacy'
+    return { id, found: true, kind, chars, integrity, note: integrity === 'verified' ? 'SHA-256 verified' : 'legacy archive without checksum' }
+  }
   const budget = limits.budgetChars
   const mode = request.mode === 'grep' || request.mode === 'slice' ? request.mode : 'full'
   const source = hit.crossSession === null ? 'local' : hit.crossSession

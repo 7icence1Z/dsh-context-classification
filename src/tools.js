@@ -34,6 +34,9 @@ function writeReport(model) {
  * @returns {{ type: 'text', text: string }[]} content blocks.
  */
 export function renderRecall(value) {
+  if (value.integrity && value.found && value.text === undefined && !value.matches) {
+    return [{ type: 'text', text: `[${value.id}] ${value.integrity} · ${value.chars} chars · ${value.note}` }]
+  }
   const lines = []
   if (!value.found) {
     lines.push(`[context_recall] not found: ${value.id ?? '(no id)'}`)
@@ -125,8 +128,8 @@ export function registerTools(ctx, { config, store, telemetry, getProtectedStatu
         id: { type: 'string', description: 'Card id exactly as printed on the card, e.g. "r4213".' },
         mode: {
           type: 'string',
-          enum: ['full', 'grep', 'slice'],
-          description: 'full (default) returns the text or its head and tail; grep returns matching lines; slice returns offset..offset+limit.',
+          enum: ['full', 'grep', 'slice', 'verify'],
+          description: 'full returns the text or its head and tail, grep finds matching lines, slice pages by offset, verify checks integrity without returning text.',
         },
         pattern: { type: 'string', description: 'grep mode: JavaScript regular expression, case-insensitive.' },
         offset: { type: 'integer', description: 'slice mode, and page start for a budgeted full read: code-point offset.' },
@@ -141,6 +144,7 @@ export function registerTools(ctx, { config, store, telemetry, getProtectedStatu
         properties: {
           id: { type: 'string' },
           found: { type: 'boolean' },
+          integrity: { type: 'string', enum: ['verified', 'legacy', 'invalid', 'missing'] },
           tool: { type: 'string' },
           chars: { type: 'integer' },
           lines: { type: 'integer' },

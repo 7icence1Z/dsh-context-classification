@@ -1,6 +1,6 @@
 {
   "name": "dsh-context-classification",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Typed context lanes for DeepSeek Harness: oversized tool output is replaced by a small index card whose original stays on disk and comes back on demand through context_recall, so long sessions keep their evidence instead of losing it to summaries.",
   "type": "module",
   "main": "index.js",

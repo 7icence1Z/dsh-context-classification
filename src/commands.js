@@ -11,6 +11,7 @@
 import { adaptiveStatus, measureSession } from './lanes.js'
 import { applyPolicy, valuesForConfig, readPolicy, writePolicy } from './policy.js'
 import { storeKeyFor } from './scope.js'
+import { archiveCommand } from './restore.js'
 
 /** The command name, without its slash. */
 export const COMMAND_NAME = 'cc'
@@ -67,7 +68,7 @@ export function registerCommands(ctx, api) {
   ctx.commands.register({
     definitionId: 'context-classification.context',
     name: COMMAND_NAME,
-    description: 'Show how the window is spent: lanes, index cards, and the policy in force. `set <key> <value>` / `reset <key>` change one policy key; `--json` for machine-readable.',
+    description: 'Show context usage. `verify r42` checks a local archive, `restore r42` expands a visible tool card. `set <key> <value>` / `reset <key>` change policy. Add `--json` for JSON.',
     handler: async (invocation) => {
       try {
         const raw = String(invocation.rawInput ?? '')
@@ -88,6 +89,15 @@ export function registerCommands(ctx, api) {
 
         const agent = invocation.agent
         const session = agent?.session ?? agent?.ctx?.session ?? agent
+        if (/^(verify|restore)\b/i.test(input)) {
+          const [action, id, extra] = input.split(/\s+/)
+          if (extra || !id) return { kind: 'error', text: `Usage: /cc ${action} r42` }
+          const policy = readPolicy(api.store.root)
+          const result = archiveCommand(session, api.store, applyPolicy(api.config, policy.values, policy.explicit), action.toLowerCase(), id)
+          const status = result.integrity === 'legacy' ? 'legacy · no checksum' : 'SHA-256 verified'
+          const summary = `${id} · ${result.chars} chars · ${status}`
+          return { kind: 'success', text: json ? JSON.stringify(result, null, 2) : result.restored ? `${summary}\nMatched session history and restored in place.` : summary }
+        }
         const snapshot = contextSnapshot(api, session)
         // DSH's command card only offers expansion for text containing a newline.
         // Keep JSON parseable by the settings bridge while exposing a disclosure body.

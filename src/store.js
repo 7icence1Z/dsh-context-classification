@@ -15,6 +15,7 @@
 import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync, existsSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
+import { archiveStatus, textDigest } from './integrity.js'
 
 /** How many sessions keep a metadata snapshot warm before LRU eviction. */
 const META_CACHE_SESSIONS = 32
@@ -314,8 +315,9 @@ export class OriginalStore {
   save(record) {
     const target = this.pathFor(record.sessionId, record.id)
     if (this.io.existsSync(target)) return { path: target, written: false }
-    if (this.family === null) writeAtomic(target, record)
-    else writeAtomic(target, { ...record, family: this.family })
+    const stored = { ...record, textSha256: textDigest(record.text) }
+    if (this.family !== null) stored.family = this.family
+    writeAtomic(target, stored)
     this._remember(record.sessionId, basename(target), record)
     return { path: target, written: true }
   }
@@ -338,7 +340,9 @@ export class OriginalStore {
   load(sessionId, id, options = {}) {
     const preferred = this.pathFor(sessionId, id)
     const local = readRecord(preferred, this.io.readFileSync)
-    if (local !== null) return { record: local, path: preferred, crossSession: null }
+    if (local !== null) return { record: local, path: preferred, crossSession: null, integrity: archiveStatus(local, id, sessionId) }
+    // A broken local file must not silently select another session's same-numbered card.
+    if (this.io.existsSync(preferred)) return { record: null, path: preferred, crossSession: null, integrity: 'invalid' }
     const family = typeof options.family === 'string' && options.family !== '' ? options.family : null
     if (family === null) return null
     let entries
@@ -353,7 +357,9 @@ export class OriginalStore {
       if (!entry.isDirectory() || entry.name === own) continue
       const candidate = join(this.root, entry.name, want)
       const record = readRecord(candidate, this.io.readFileSync)
-      if (record !== null && record.family === family) return { record, path: candidate, crossSession: entry.name }
+      if (record !== null && record.family === family && safeSegment(record.sessionId) === entry.name) {
+        return { record, path: candidate, crossSession: entry.name, integrity: archiveStatus(record, id, record.sessionId) }
+      }
     }
     return null
   }

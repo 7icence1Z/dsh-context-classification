@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.1.1] - 2026-12-20
+
+### Added
+
+- Store SHA-256 checksums for new archive text and verify them before recall. Older records remain readable with `legacy` status.
+- Check archive availability without exposing its body through `/cc verify r42` or `context_recall` in `verify` mode.
+- Restore a visible tool card in place with `/cc restore r42`, including after secondary compaction. Check session history and context limits first, then keep the expanded result available for the next assistant response.
+
+### Fixed
+
+- Reject a damaged local archive before family lookup can return another session's result with the same ID.
+- Keep tool text visible when an existing archive for its ID conflicts with that output.
+
 ## 2026-12-17
 
 ### Added

@@ -17,6 +17,7 @@ import { resolveConfig } from '../src/config.js'
 import { recallOriginal } from '../src/recall.js'
 import { OriginalStore } from '../src/store.js'
 import { applyPass } from '../src/surface.js'
+import { archiveCommand } from '../src/restore.js'
 import { textOf } from '../src/text.js'
 
 const require = createRequire(import.meta.url)
@@ -219,4 +220,11 @@ test('adaptive secondary compaction preserves card identity, pairing, errors, or
   for (let index = 0; index < originals.length; index++) {
     assert.deepEqual(session.eventAt(resultSeqs[index]).data.message.content, [{ type: 'text', text: originals[index] }])
   }
+  const restored = archiveCommand(session, store, config, 'restore', eligibleIds[0])
+  assert.equal(restored.restored, true)
+  assert.equal(surfaceTools(session)[1].text, originals[1])
+  assert.equal(surfaceTools(session)[1].message.toolCallId, 'fixture-call-2')
+  applyPass(session, config, store)
+  assert.equal(surfaceTools(session)[1].text, originals[1])
+  assert.throws(() => archiveCommand(session, store, config, 'restore', eligibleIds[0]), /No matching/)
 })

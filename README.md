@@ -2,7 +2,9 @@
 
 **English** | [中文](README.zh.md)
 
-Typed context management for DeepSeek Harness. Oversized tool results are replaced with index cards; verbatim originals remain available through `context_recall`. Project rule files are re-delivered verbatim as required context, so they can never be carded, summarized, or truncated.
+DeepSeek Harness plugin for reversible tool output compression and in-place restoration. It keeps errors and task-relevant excerpts visible and archives the original text locally. Check an archive, recall a passage, or expand a card in place when its source can be verified.
+
+Ranking runs locally without another model call. The panel shows context usage and card counts by tier. Protected project rules are delivered verbatim, with a warning if they exceed the protection budget.
 
 ## Behavior
 
@@ -26,6 +28,19 @@ An ordinary pass protects the newest result and rewrites up to 16 results. Hard 
 `cards.budgetShare` sets a soft target of 15% of visible characters for tool cards. Above it, older standard cards may shrink once. Evidence, recent results and recently recalled originals get priority. Original text stays available by the same ID. Set the share to `0` to disable this second pass, or turn off adaptive cards to use the original size policy for future results.
 
 For example, if a build log contains `ERROR: validation failed` halfway through, an evidence card can retain the following stack frame. Use the ID on the card to retrieve more context with `context_recall {"id":"r42"}`. The settings page uses `cards.adaptive` and `cards.budgetShare`. The corresponding installation keys are `adaptiveCards` and `cardBudgetShare`.
+
+### Check or restore a tool card
+
+Use the ID printed on the card in its original session. Replace `r42` with that ID.
+
+| Command | Result |
+|---|---|
+| `/cc verify r42` | Check the local archive and report its status and character count without displaying the text. |
+| `/cc restore r42` | Expand the visible card at its original position after checking its source, tool call, text and size. |
+
+The model can also check an archive with `context_recall {"id":"r42","mode":"verify"}`. Only the manual restore command changes the conversation. An expansion can increase input cost. The plugin allows the next assistant response to use it before normal card rules apply again. DSH can still compact the session independently.
+
+New archives include a SHA-256 checksum for accidental corruption detection. Older archives show `legacy` and remain readable. Restoration requires the text to match the original session event, including for legacy records. If a card is missing, damaged or too large, the command leaves the current conversation intact. Use `context_recall` in `slice` mode for large, readable archives. Recovery covers archived tool text while its source is available. It cannot reconstruct an entire session from a summary.
 
 ### Synthetic replay
 
@@ -110,7 +125,7 @@ The threshold applies to one completed tool result, measured in Unicode code poi
 
 ## Tools
 
-- `context_recall` — read an original back into the window by id. `mode: "grep"` with a `pattern` returns matching lines; `mode: "slice"` with `offset` and `limit` pages through the text.
+- `context_recall` — read or check an archive by ID. `full` reads within the budget by default, `grep` searches for a `pattern`, `slice` pages with `offset` and `limit`, and `verify` checks the archive without returning text. To expand a card in place, run `/cc restore r42` manually.
 - `context_lanes` — composition per lane: nodes, characters, estimated tokens and share, plus stored originals, tombstones, and L1 messages whose wording suggests a change of intent (reported only, never acted on). `{"html": true}` writes the report to disk. The result also reports protected-rule metadata.
 - `context_supersede` — record that a later message overrides an earlier one that has already been answered.
 - `context_policy` — read or write the runtime policy; returns the schema too.
@@ -186,7 +201,9 @@ Both plugins install into one profile without stepping on each other, verified a
 Its `/context` is an input trigger that answers `decline` for anything other than that exact word, so `/cc` is never swallowed. Its dashboard will list this plugin's four tools as unattributed because its tool-to-package table is static; that is cosmetic.
 
 
-**Ceiling.** A single turn can call tools hundreds of times, and a per-step card cap alone cannot always keep the surface below the provider's window; when the request is then refused with `context_length_exceeded`, the compaction that follows has the same oversized history to summarize and fails too. `lanes.maxSurfaceTokens` (default 128000) is a measured ceiling on the model-facing surface: when a step finishes above it, the pass runs again with every gate relaxed (threshold 1024, no recent exemption, smaller excerpts, budget share recomputed from the ceiling, cache awareness off) for up to three rounds, still touching tool results only. It is a ceiling, not a promise: cards already written are not re-shrunk, so a session that grew large before the plugin was active stays large — start a fresh session for those.
+**Context ceiling.** When the estimated visible token count exceeds `lanes.maxSurfaceTokens` (default 128000), the plugin runs up to three extra passes over tool results. These passes lower the threshold to 1024, shorten excerpts, recalculate the budget from the ceiling and relax the recency and cache safeguards.
+
+Adaptive mode can also shorten eligible older standard cards once more while preserving their IDs and archives. Protected content, non-tool messages and retained evidence can still exceed the provider's window. If requests remain too large, hand off the task to a fresh session.
 ## Limits
 
 - Rewriting a node invalidates the prefix cache from that point on. Reductions are batched and an existing standard card can shrink at most once.

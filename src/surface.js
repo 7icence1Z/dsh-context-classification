@@ -16,6 +16,8 @@ import { adaptiveCard, cardHeader, focusTerms, importance, reductions } from './
 import { CARD_OVERHEAD_CHARS } from './config.js'
 import { buildCard, cardId, isCardText } from './cards.js'
 import { codePointLength, lineCount, textOf } from './text.js'
+import { pendingExpansions } from './restore.js'
+import { archiveStatus } from './integrity.js'
 
 /**
  * Index every `tool/call` in the log by call id, so a result can be labeled
@@ -178,6 +180,7 @@ export function applyPass(session, config, store, clock = { now: () => Date.now(
   if (candidates.length === 0) return acc
   const names = toolNames(session)
   const totals = candidates.length
+  const expanded = pendingExpansions(session)
 
   /**
    * Replace one candidate with its card, or record why that was refused.
@@ -189,6 +192,7 @@ export function applyPass(session, config, store, clock = { now: () => Date.now(
   let cardsOnSurface = 0
 
   const land = ({ seq, event, message, tool, text, headChars, tailChars, reason, rank, duplicate, savingsFloor = config.minSavingsChars }) => {
+    if (expanded?.has(seq)) return 0
     if (acc.landed.length >= config.maxCardsPerPass) return 0
     if (config.maxCardsPerSession > 0 && cardsOnSurface >= config.maxCardsPerSession) {
       acc.skipped.push({ seq, reason: 'session card limit reached' })
@@ -221,7 +225,7 @@ export function applyPass(session, config, store, clock = { now: () => Date.now(
       acc.skipped.push({ seq, reason: 'savings below the floor for this pass' })
       return 0
     }
-    store.save({
+    const savedArchive = store.save({
       id,
       // Filed under the session that produced it. A family index shares reads
       // through the store's directory scan, but two logs can reuse the same seq,
@@ -242,6 +246,13 @@ export function applyPass(session, config, store, clock = { now: () => Date.now(
       at: clock.now(),
       text,
     })
+    if (savedArchive?.written === false) {
+      const existing = store.readLocal(String(session.id), id)
+      if (archiveStatus(existing, id, session.id) === 'invalid' || existing.text !== text || existing.callId !== (message.toolCallId ?? message.source?.callId ?? '')) {
+        acc.skipped.push({ seq, reason: 'archive mismatch' })
+        return 0
+      }
+    }
     // Non-text blocks (images, structured payloads) stay visible after the
     // card: the lane only elides text it can give back verbatim.
     replaceText(session, { seq, event, message }, cardText)
