@@ -21,6 +21,17 @@ export const MAX_PATTERN_CHARS = 200
 export const MAX_SCAN_CHARS = 1_000_000
 
 /**
+ * Regex is model-supplied input. A bounded pattern can still trigger
+ * catastrophic backtracking (for example, /(a+)+$/), which would block the
+ * harness event loop. Reject the common nested-quantifier shape and treat it
+ * as a literal query instead of executing it.
+ */
+const NESTED_QUANTIFIER = /(?:[+*?]|\\{\\d+(?:,\\d*)?\\})(?:[^\\\\]|\\\\.){0,64}(?:[+*?]|\\{\\d+(?:,\\d*)?\\})/
+
+/** Do not feed an untrusted regex an arbitrarily long single line. */
+export const MAX_REGEX_LINE_CHARS = 4096
+
+/**
  * @typedef {object} RecallRequest
  * @property {string} id card id, e.g. `r4213`.
  * @property {'full'|'grep'|'slice'} [mode] default `full`.
@@ -95,11 +106,18 @@ export function recallOriginal(store, sessionId, request, limits) {
     }
     let matcher
     let literal = false
-    try {
-      matcher = new RegExp(pattern, 'i')
-    } catch {
+    let patternNote
+    if (NESTED_QUANTIFIER.test(pattern)) {
       matcher = null
       literal = true
+      patternNote = 'pattern contains nested quantifiers; matched as literal text to avoid excessive backtracking'
+    } else {
+      try {
+        matcher = new RegExp(pattern, 'i')
+      } catch {
+        matcher = null
+        literal = true
+      }
     }
     const needle = pattern.toLowerCase()
     const matches = []
@@ -114,10 +132,16 @@ export function recallOriginal(store, sessionId, request, limits) {
         note: `pattern is ${pattern.length} characters; the limit is ${MAX_PATTERN_CHARS}` }
     }
     const scanned = fullText.length > MAX_SCAN_CHARS ? fullText.slice(0, MAX_SCAN_CHARS) : fullText
-    const lines = scanned.split('\n')
+    const lines = scanned.split('\\n')
+    let regexInputClipped = false
     for (let index = 0; index < lines.length; index++) {
       const line = lines[index]
-      const hitLine = matcher === null ? line.toLowerCase().includes(needle) : matcher.test(line)
+      let regexInput = line
+      if (matcher !== null && regexInput.length > MAX_REGEX_LINE_CHARS) {
+        regexInput = regexInput.slice(0, MAX_REGEX_LINE_CHARS)
+        regexInputClipped = true
+      }
+      const hitLine = matcher === null ? line.toLowerCase().includes(needle) : matcher.test(regexInput)
       if (!hitLine) continue
       if (matches.length >= wanted) { truncated = true; break }
       const clipped = line.length > 300 ? `${line.slice(0, 300)}…` : line
@@ -135,7 +159,9 @@ export function recallOriginal(store, sessionId, request, limits) {
       matches,
       truncated,
       source,
-      note: [literal ? 'pattern was not a valid regular expression; matched as literal text' : undefined,
+      note: [patternNote,
+        literal && patternNote === undefined ? 'pattern was not a valid regular expression; matched as literal text' : undefined,
+        regexInputClipped ? `regular-expression matching was limited to the first ${MAX_REGEX_LINE_CHARS} characters of long lines` : undefined,
         fullText.length > MAX_SCAN_CHARS ? `scanned the first ${MAX_SCAN_CHARS} of ${chars} code points` : undefined].filter(Boolean).join('; ') || undefined,
     }
   }
