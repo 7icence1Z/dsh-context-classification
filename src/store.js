@@ -192,7 +192,7 @@ export class OriginalStore {
     }
     const files = new Map()
     for (const name of names) {
-      const entry = this._readEntry(previous, session.dir, name)
+      const entry = this._readEntry(previous, session.dir, name, session.sessionId)
       if (entry !== null) files.set(name, entry)
     }
     session.names = names
@@ -212,7 +212,7 @@ export class OriginalStore {
    * @param {string} name file name.
    * @returns {{ sig: string, meta: object | null } | null} entry, or null when gone.
    */
-  _readEntry(previous, dir, name) {
+  _readEntry(previous, dir, name, ownerSessionId) {
     const file = join(dir, name)
     let stat
     try {
@@ -236,6 +236,9 @@ export class OriginalStore {
     } catch {
       return { sig, meta: null }
     }
+    // Directory names are sanitized path segments. A collision such as
+    // `a/b` and `a_b` must not leak even metadata through ledger/inventory.
+    if (!belongsToSession(parsed, ownerSessionId)) return { sig, meta: null }
     return { sig, meta: metadataOf(parsed, name) }
   }
 

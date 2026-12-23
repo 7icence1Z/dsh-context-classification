@@ -114,6 +114,8 @@ test('store: sanitized session-id collisions never leak a local archive', () => 
     const hit = store.load(colliding.id, 'r1')
     assert.equal(hit?.integrity, 'invalid')
     assert.equal(store.readLocal(colliding.id, 'r1'), null)
+    assert.deepEqual(store.ledger(colliding.id), [])
+    assert.deepEqual(store.inventory(colliding.id), { count: 0, chars: 0 })
     assert.equal(store.readLocal(owner.id, 'r1').text, 'secret')
   } finally {
     rmSync(root, { recursive: true, force: true })
