@@ -104,6 +104,13 @@ export function recallOriginal(store, sessionId, request, limits) {
     if (pattern === '') {
       return { id, found: true, tool: record.tool, kind, chars, lines: record.lines, note: 'mode "grep" needs a `pattern`' }
     }
+    // Check the length before even running the heuristic or compiling a
+    // model-supplied expression. The guard itself is bounded, but an attacker
+    // should not be able to spend CPU scanning an arbitrarily long pattern.
+    if (pattern.length > MAX_PATTERN_CHARS) {
+      return { id, found: true, tool: record.tool, kind, chars, lines: record.lines, matches: [], truncated: true, source,
+        note: `pattern is ${pattern.length} characters; the limit is ${MAX_PATTERN_CHARS}` }
+    }
     let matcher
     let literal = false
     let patternNote
@@ -127,10 +134,6 @@ export function recallOriginal(store, sessionId, request, limits) {
     // A pattern supplied by the model runs in this process: bound both the
     // pattern and the text it is applied to, so one pathological regexp cannot
     // freeze a turn.
-    if (pattern.length > MAX_PATTERN_CHARS) {
-      return { id, found: true, tool: record.tool, kind, chars, lines: record.lines, matches: [], truncated: true, source,
-        note: `pattern is ${pattern.length} characters; the limit is ${MAX_PATTERN_CHARS}` }
-    }
     const scanned = fullText.length > MAX_SCAN_CHARS ? fullText.slice(0, MAX_SCAN_CHARS) : fullText
     const lines = scanned.split('\\n')
     let regexInputClipped = false
