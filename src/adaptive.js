@@ -78,39 +78,32 @@ export function adaptiveCard({ id, tool, chars, lines: lineCount, text, headChar
   const lane = semanticLane ?? (duplicate ? 'archive' : rank.reasons.includes('error') ? 'critical' : rank.reasons.includes('focus') ? 'relevant' : 'background')
   const evidence = !duplicate && (lane === 'critical' || lane === 'relevant' || rank.reasons.includes('error') || rank.reasons.includes('focus'))
   const tier = representationForLane(lane, { hasEvidence: evidence, budget })
-  const header = `[cc-card ${id}] ${tool || 'tool'} output elided — ${chars} chars · ${tier} · ${lineCount} lines`
-  const recall = `context_recall {"id": "${id}"}`
-  if (duplicate) return { tier, text: `${header} · repeated output · ${recall}` }
+  // One visible card has one purpose. Lane metadata stays internal.
+  const header = `[cc-card ${id}] ${tool || 'tool'} · ${chars}ch`
+  const recall = `context_recall {\"id\": \"${id}\"}`
+  if (duplicate || lane === 'archive') return { tier: 'index', text: `${header} · repeated · ${recall}` }
+
+  if (evidence) {
+    const size = budget === 0 ? 160 : Math.min(480, Math.max(120, Math.ceil(budget * 0.6)))
+    return { tier: 'evidence', text: `${header} · ${recall}\n${excerptAt(text, Math.max(0, rank.offset), size)}` }
+  }
+
   const facts = extractFacts(text)
-  const lines = [`${header} · ${recall}`]
-  if (facts.length) lines.push(`facts: ${sliceCodePoints(facts.join(' · '), 0, 280)}`)
-  // Reallocate the existing excerpt allowance. A budget-only card can keep one
-  // short diagnostic if the actual savings still meet the stub floor.
-  let head = headChars, tail = tailChars
-  const nearMiddle = rank.offset >= Math.max(0, head - 100) && rank.offset < text.length - tail
-  if (rank.offset >= 0 && (evidence || rank.reasons.includes('tests')) && (budget === 0 || nearMiddle)) {
-    const size = budget === 0 ? 160 : Math.min(480, Math.ceil(budget * 0.6))
-    lines.push(`--- evidence ---`, excerptAt(text, rank.offset, size))
-    if (budget) {
-      head = Math.floor((budget - size) * head / budget)
-      tail = budget - size - head
-    }
-  }
-  if (head + tail > 0) {
-    const parts = splitExcerpts(text, head, tail)
-    if (head) lines.push(`--- first ${head} chars ---`, parts.head)
-    if (tail) lines.push(`--- last ${tail} chars ---`, parts.tail)
-  }
-  lines.push(`[cc-card ${id} end]`)
-  return { tier, text: lines.join('\n') }
+  if (facts.length) return { tier, text: `${header} · ${recall}\nfacts: ${sliceCodePoints(facts.join(' · '), 0, 220)}` }
+
+  const parts = splitExcerpts(text, headChars, tailChars)
+  const excerpt = [parts.head, parts.tail].filter(Boolean).join('\n')
+  return { tier, text: `${header} · ${recall}${excerpt ? `\n${excerpt}` : ''}` }
 }
 
 // Recognise only result cards. User tombstones have a different id namespace.
-const headerPattern = /^\[cc-card (r\d+)\] (.*?) output elided — ([\d,]+) chars(?: · (standard|compact|index|evidence)\b| \/ )/
+const headerPattern = /^\\[cc-card (r\\d+)\\] (.*?) · ([\\d,]+)ch\\b/
+const legacyHeaderPattern = /^\\[cc-card (r\\d+)\\] (.*?) output elided — ([\\d,]+) chars(?: · (standard|compact|index|evidence)\\b| \/ )/
 export function cardHeader(text) {
-  const match = headerPattern.exec(text.slice(0, 512))
+  const match = headerPattern.exec(text.slice(0, 512)) ?? legacyHeaderPattern.exec(text.slice(0, 512))
   if (!match) return null
-  return { id: match[1], tool: match[2], chars: Number(match[3].replaceAll(',', '')), tier: match[4] ?? 'standard' }
+  const tier = match[4] ?? (text.includes('· repeated ·') ? 'index' : 'standard')
+  return { id: match[1], tool: match[2], chars: Number(match[3].replaceAll(',', '')), tier }
 }
 
 /** Plan a single monotonic reduction per eligible old card. No original reads. */
