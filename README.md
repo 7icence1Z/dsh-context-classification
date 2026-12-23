@@ -29,11 +29,11 @@ An ordinary pass protects the newest result and rewrites up to 16 results. Hard 
 
 `cards.budgetShare` sets a soft target of 15% of visible characters for tool cards. Above it, older standard cards may shrink once. Evidence, recent results and recently recalled originals get priority. Original text stays available by the same ID. Set the share to `0` to disable this second pass, or turn off adaptive cards to use the original size policy for future results.
 
-For example, if a build log contains `ERROR: validation failed` halfway through, an evidence card can retain the following stack frame. Use the ID printed on the card in its original session. Replace r42 with that ID. The settings page uses `cards.adaptive` and `cards.budgetShare`. The corresponding installation keys are `adaptiveCards` and `cardBudgetShare`.
+For example, if a build log contains `ERROR: validation failed` halfway through, an evidence card can retain the following stack frame. Use the ID on the card to retrieve more context with `context_recall {"id":"r42"}`. The settings page uses `cards.adaptive` and `cards.budgetShare`. The corresponding installation keys are `adaptiveCards` and `cardBudgetShare`.
 
 ### Check or restore a tool card
 
-Use the ID printed on the card in its original session. Replace `r42` with that ID.
+Run these commands in the session that produced the card, replacing r42 with its ID.
 
 | Command | Result |
 |---|---|
