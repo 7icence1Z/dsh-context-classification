@@ -340,7 +340,15 @@ export class OriginalStore {
   load(sessionId, id, options = {}) {
     const preferred = this.pathFor(sessionId, id)
     const local = readRecord(preferred, this.io.readFileSync)
-    if (local !== null) return { record: local, path: preferred, crossSession: null, integrity: archiveStatus(local, id, sessionId) }
+    if (local !== null) {
+      // safeSegment is intentionally conservative, so distinct raw session ids
+      // can map to one directory (for example "a/b" and "a_b"). Never let a
+      // colliding path turn a local lookup into a cross-session read.
+      if (!belongsToSession(local, sessionId)) {
+        return { record: null, path: preferred, crossSession: null, integrity: 'invalid' }
+      }
+      return { record: local, path: preferred, crossSession: null, integrity: archiveStatus(local, id, sessionId) }
+    }
     // A broken local file must not silently select another session's same-numbered card.
     if (this.io.existsSync(preferred)) return { record: null, path: preferred, crossSession: null, integrity: 'invalid' }
     const family = typeof options.family === 'string' && options.family !== '' ? options.family : null
@@ -372,7 +380,8 @@ export class OriginalStore {
    * @returns {object | null} the record.
    */
   readLocal(sessionId, id) {
-    return readRecord(this.pathFor(sessionId, id), this.io.readFileSync)
+    const record = readRecord(this.pathFor(sessionId, id), this.io.readFileSync)
+    return record !== null && belongsToSession(record, sessionId) ? record : null
   }
 
   /**
@@ -510,6 +519,12 @@ export function writeAtomic(target, value) {
   const temp = join(dir, `.${basename(target)}.${process.pid}.tmp`)
   writeFileSync(temp, JSON.stringify(value), 'utf8')
   renameSync(temp, target)
+}
+
+function belongsToSession(record, sessionId) {
+  // Archives written by this plugin carry sessionId. Treat an absent field as a
+  // legacy record for compatibility, but reject an explicit mismatch.
+  return typeof record?.sessionId !== 'string' || record.sessionId === String(sessionId)
 }
 
 function readRecord(file, reader = readFileSync) {
