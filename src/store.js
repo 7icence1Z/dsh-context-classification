@@ -16,6 +16,7 @@ import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSy
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { archiveStatus, textDigest } from './integrity.js'
+import { randomUUID } from 'node:crypto'
 
 /** How many sessions keep a metadata snapshot warm before LRU eviction. */
 const META_CACHE_SESSIONS = 32
@@ -191,7 +192,7 @@ export class OriginalStore {
     }
     const files = new Map()
     for (const name of names) {
-      const entry = this._readEntry(previous, session.dir, name)
+      const entry = this._readEntry(previous, session.dir, name, session.sessionId)
       if (entry !== null) files.set(name, entry)
     }
     session.names = names
@@ -211,7 +212,7 @@ export class OriginalStore {
    * @param {string} name file name.
    * @returns {{ sig: string, meta: object | null } | null} entry, or null when gone.
    */
-  _readEntry(previous, dir, name) {
+  _readEntry(previous, dir, name, ownerSessionId) {
     const file = join(dir, name)
     let stat
     try {
@@ -235,6 +236,9 @@ export class OriginalStore {
     } catch {
       return { sig, meta: null }
     }
+    // Directory names are sanitized path segments. A collision such as
+    // `a/b` and `a_b` must not leak even metadata through ledger/inventory.
+    if (!belongsToSession(parsed, ownerSessionId)) return { sig, meta: null }
     return { sig, meta: metadataOf(parsed, name) }
   }
 
@@ -340,7 +344,15 @@ export class OriginalStore {
   load(sessionId, id, options = {}) {
     const preferred = this.pathFor(sessionId, id)
     const local = readRecord(preferred, this.io.readFileSync)
-    if (local !== null) return { record: local, path: preferred, crossSession: null, integrity: archiveStatus(local, id, sessionId) }
+    if (local !== null) {
+      // safeSegment is intentionally conservative, so distinct raw session ids
+      // can map to one directory (for example "a/b" and "a_b"). Never let a
+      // colliding path turn a local lookup into a cross-session read.
+      if (!belongsToSession(local, sessionId)) {
+        return { record: null, path: preferred, crossSession: null, integrity: 'invalid' }
+      }
+      return { record: local, path: preferred, crossSession: null, integrity: archiveStatus(local, id, sessionId) }
+    }
     // A broken local file must not silently select another session's same-numbered card.
     if (this.io.existsSync(preferred)) return { record: null, path: preferred, crossSession: null, integrity: 'invalid' }
     const family = typeof options.family === 'string' && options.family !== '' ? options.family : null
@@ -372,7 +384,8 @@ export class OriginalStore {
    * @returns {object | null} the record.
    */
   readLocal(sessionId, id) {
-    return readRecord(this.pathFor(sessionId, id), this.io.readFileSync)
+    const record = readRecord(this.pathFor(sessionId, id), this.io.readFileSync)
+    return record !== null && belongsToSession(record, sessionId) ? record : null
   }
 
   /**
@@ -507,9 +520,17 @@ export class OriginalStore {
 export function writeAtomic(target, value) {
   const dir = dirname(target)
   mkdirSync(dir, { recursive: true })
-  const temp = join(dir, `.${basename(target)}.${process.pid}.tmp`)
+  // A process-wide temp name races when two sessions write in one process.
+  // Keep the rename atomic, but make each staging file unique.
+  const temp = join(dir, `.${basename(target)}.${process.pid}.${randomUUID()}.tmp`)
   writeFileSync(temp, JSON.stringify(value), 'utf8')
   renameSync(temp, target)
+}
+
+function belongsToSession(record, sessionId) {
+  // Archives written by this plugin carry sessionId. Treat an absent field as a
+  // legacy record for compatibility, but reject an explicit mismatch.
+  return typeof record?.sessionId !== 'string' || record.sessionId === String(sessionId)
 }
 
 function readRecord(file, reader = readFileSync) {

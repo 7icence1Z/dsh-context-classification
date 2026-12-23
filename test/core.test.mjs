@@ -103,3 +103,21 @@ test('store: originals round-trip, stay inside their session, and share only by 
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('store: sanitized session-id collisions never leak a local archive', () => {
+  const root = mkdtempSync(join(tmpdir(), 'cc-store-collision-'))
+  try {
+    const store = new OriginalStore(root).ensure()
+    const owner = { id: 'a/b' }
+    const colliding = { id: 'a_b' }
+    store.save({ id: 'r1', sessionId: owner.id, seq: 1, chars: 5, text: 'secret' })
+    const hit = store.load(colliding.id, 'r1')
+    assert.equal(hit?.integrity, 'invalid')
+    assert.equal(store.readLocal(colliding.id, 'r1'), null)
+    assert.deepEqual(store.ledger(colliding.id), [])
+    assert.deepEqual(store.inventory(colliding.id), { count: 0, chars: 0 })
+    assert.equal(store.readLocal(owner.id, 'r1').text, 'secret')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

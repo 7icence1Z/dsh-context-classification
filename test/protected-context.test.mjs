@@ -450,3 +450,27 @@ test('pre-step prepares and forwards the next decision unchanged', async () => {
   assert.deepEqual(decision, { messages: [{ id: 'u1' }] })
   assert.match(h.text(agent), /prestep rules/)
 })
+
+test('serializes overlapping refreshes so an older snapshot cannot overwrite a newer one', async () => {
+  let calls = 0
+  let releaseFirst
+  const firstBlocked = new Promise(resolve => { releaseFirst = resolve })
+  const h = makeHarness({
+    collector: async options => {
+      calls++
+      if (calls === 1) await firstBlocked
+      const body = calls === 1 ? 'older rules' : 'newer rules'
+      return { cwd: options.cwd, root: options.cwd, files: [file('C:\\repo\\AGENTS.md', body)], errors: [] }
+    },
+  })
+  const agent = makeAgent('s1')
+  const first = h.service.prepare(agent)
+  await new Promise(resolve => setImmediate(resolve))
+  const second = h.service.prepare(agent)
+  releaseFirst()
+  await first
+  await second
+  assert.equal(calls, 2)
+  assert.match(h.text(agent), /newer rules/)
+  assert.doesNotMatch(h.text(agent), /older rules/)
+})
