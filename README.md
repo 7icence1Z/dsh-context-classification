@@ -1,14 +1,16 @@
 # dsh-context-classification · typed context lanes
 
+![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-339933?logo=node.js&logoColor=white) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 **English** | [中文](README.zh.md)
 
-DeepSeek Harness plugin for reversible tool output compression and in-place restoration. It keeps errors and task-relevant excerpts visible and archives the original text locally. Check an archive, recall a passage, or expand a card in place when its source can be verified.
+Typed context lanes for DeepSeek Harness: reversible tool-output compression with in-place restoration. The plugin keeps errors and task-relevant excerpts visible while archiving each original locally. Verify an archive, recall a passage, or expand a card in place whenever its source is available.
 
-Ranking runs locally without another model call. The panel shows context usage and card counts by tier. Protected project rules are delivered verbatim, with a warning if they exceed the protection budget.
+Ranking runs locally, without another model call. The panel shows context usage and card counts by tier. Protected project rules are delivered verbatim and stay within an explicit protection budget.
 
 ## Behavior
 
-Before a model request, eligible tool results above `thresholdChars` (2048 Unicode code points by default) become cards. The default excerpt budget is 700 leading and 300 trailing characters. Adaptive cards can spend part of that budget on an error or a match for the latest user request in the middle of a long result.
+Before each model request, eligible tool results above `thresholdChars` (2048 Unicode code points by default) become cards. The default excerpt keeps 700 leading and 300 trailing characters. Adaptive cards can reserve part of that budget for an error or a match to the latest user request in the middle of a long result.
 
 | lane | holds | policy |
 |---|---|---|
@@ -19,15 +21,15 @@ Before a model request, eligible tool results above `thresholdChars` (2048 Unico
 | P project rules | `AGENTS.md`, `AGENTS.local.md`, explicit extras | verbatim required context; never carded |
 | assistant prose, reasoning | replies, reasoning blocks | untouched |
 
-An ordinary pass protects the newest result and rewrites up to 16 results. Hard limits and emergency passes can override recency. Cards can include exit status, errors, test counts, paths and duration.
+An ordinary pass protects the newest result and rewrites up to 16 results. Hard limits and emergency passes may override recency protection. Cards can include exit status, errors, test counts, paths and duration.
 
 ### Adaptive cards
 
-`cards.adaptive` defaults to on. Local rules prioritize keeping failures, test results and matches for filenames, identifiers or quoted terms in the latest user request. Exact repeats in a batch keep separate recall IDs. The panel counts evidence, standard, compact and index cards.
+`cards.adaptive` defaults to on. The local ranker keeps failures, test results, and matches for filenames, identifiers, or quoted terms in the latest user request. Exact repeats in a batch keep separate recall IDs. The panel counts evidence, standard, compact, and index cards.
 
 `cards.budgetShare` sets a soft target of 15% of visible characters for tool cards. Above it, older standard cards may shrink once. Evidence, recent results and recently recalled originals get priority. Original text stays available by the same ID. Set the share to `0` to disable this second pass, or turn off adaptive cards to use the original size policy for future results.
 
-For example, if a build log contains `ERROR: validation failed` halfway through, an evidence card can retain the following stack frame. Use the ID on the card to retrieve more context with `context_recall {"id":"r42"}`. The settings page uses `cards.adaptive` and `cards.budgetShare`. The corresponding installation keys are `adaptiveCards` and `cardBudgetShare`.
+For example, if a build log contains `ERROR: validation failed` halfway through, an evidence card can retain the following stack frame. Use the ID printed on the card in its original session. Replace r42 with that ID. The settings page uses `cards.adaptive` and `cards.budgetShare`. The corresponding installation keys are `adaptiveCards` and `cardBudgetShare`.
 
 ### Check or restore a tool card
 
@@ -40,11 +42,11 @@ Use the ID printed on the card in its original session. Replace `r42` with that 
 
 The model can also check an archive with `context_recall {"id":"r42","mode":"verify"}`. Only the manual restore command changes the conversation. An expansion can increase input cost. The plugin allows the next assistant response to use it before normal card rules apply again. DSH can still compact the session independently.
 
-New archives include a SHA-256 checksum for accidental corruption detection. Older archives show `legacy` and remain readable. Restoration requires the text to match the original session event, including for legacy records. If a card is missing, damaged or too large, the command leaves the current conversation intact. Use `context_recall` in `slice` mode for large, readable archives. Recovery covers archived tool text while its source is available. It cannot reconstruct an entire session from a summary.
+New archives include a SHA-256 checksum for corruption detection. Older archives are marked legacy and remain readable. Restoration verifies the text against the original session event, including for legacy records. If a card is missing, damaged, or too large, the command leaves the current conversation intact. Use context_recall in slice mode for large, readable archives. Recovery covers archived tool text while its source is available; a summary alone cannot reconstruct an entire session.
 
 ### Synthetic replay
 
-The regression test replays 60 verbose tool results with one failure in the middle of a log. Both modes preserved all 60 originals. The adaptive card also kept the failing line visible.
+The regression test replays 60 verbose tool results with one failure in the middle of a log. Both modes retain all 60 originals, while the adaptive card keeps the failing line visible.
 
 | Metric | Size policy | Adaptive cards |
 |---|---:|---:|
@@ -97,7 +99,7 @@ The table describes where context space went in those sessions. The synthetic re
 
 ## Protected project rules
 
-At each directory from the project root to the working directory, `AGENTS.md` and `AGENTS.local.md` are read; `CLAUDE.md` stands in only where `AGENTS.md` is absent, and `CLAUDE.local.md` only where `AGENTS.local.md` is. `protected.files` adds further files from inside the project. Protection is on by default (`protectedContextEnabled: false` turns it off).
+Starting at the project root and continuing to the working directory, the plugin reads AGENTS.md and AGENTS.local.md; CLAUDE.md stands in where AGENTS.md is absent, and CLAUDE.local.md where AGENTS.local.md is. protected.files adds further files from inside the project. Protection is on by default (protectedContextEnabled: false turns it off).
 
 The current text is registered as a required runtime context (`systemPrompt.context()`), delivered as a durable user-role snapshot that the host rebuilds after compaction. This adds cognitive middleware capabilities within the existing plugin—name and version unchanged—using DSH required runtime context for project rules. Files are read through the agent's own filesystem provider (`ctx.fs`), never through a host-path fallback.
 
@@ -121,7 +123,7 @@ Settings use a session-independent Host API; opening, refreshing, saving, and re
 
 The composer pill reports the actual model-facing session surface and displays up to 60 current card details without reading original archives. A read-only Protected context section reports rule-file status, protected bytes, and digests without carrying rule text. Streaming changes share one in-flight request and refresh at most once per second. Loading and failed reads are not reported as zero cards. `/cc` remains available for manual archive reports.
 
-The threshold applies to one completed tool result, measured in Unicode code points, rather than streaming chunks or tokens. Recent-result and protected-tool rules still apply. Short results use adaptive excerpts and savings checks; budget-driven rewrites also account for prefix-cache cost. Chat continues to display the original tool output. See the [design notes](docs/DETAIL.md) for the full rules.
+The threshold applies to each completed tool result, measured in Unicode code points rather than streaming chunks or tokens. Recent-result and protected-tool rules remain active. Short results use adaptive excerpts and savings checks; budget-driven rewrites also account for prefix-cache cost. Chat continues to display the original tool output. See the design notes (docs/DETAIL.md) for the full rules.
 
 ## Tools
 
@@ -171,7 +173,7 @@ The settings page and `context_policy` persist explicit overrides in `<storeDir>
 
 ## Security and trust boundaries
 
-This plugin writes into files, the session log, and the model's own controls, so each of those is bounded:
+The plugin keeps explicit boundaries around files, the session log, and model controls:
 
 - **One session, one index.** Originals are filed under the producing session's directory. A read from another session returns nothing unless the policy sets `sharing.scope: family` *and* the stored record was written with that same family key. An id from one project cannot pull another project's command output into the window, even if it is guessed.
 - **The policy belongs to the person.** `context_policy` reads freely but refuses writes unless `tools.allowPolicyWrites` is set. The keys that weaken a guarantee — `l1.anchors`, `l1.anchorMaxIds`, `sharing.scope`, `subagents.allowCards`, `subagents.allowRecall` — are never model-writable, under any setting. Size and budget keys (`cards.*`, `lanes.*`, `recall.budgetChars`) are the only ones an enabled model may tune.
@@ -182,7 +184,7 @@ This plugin writes into files, the session log, and the model's own controls, so
 - **Reports are inert.** `report.html` has no scripts, no fonts, and no network references, and every value taken from a message is HTML-escaped.
 - **Card text is evidence, not instructions.** Facts are extracted by pattern (exit code, first error, tallies, paths, durations); no model reads a tool result to decide what the card says.
 
-Note that originals are kept verbatim and are never deleted by the plugin, so a `grep`-style secret in a command output stays on disk once carded. That is deliberate — deletion would defeat recall — but it means the store inherits the sensitivity of everything the tools printed.
+Originals remain verbatim and the plugin does not delete them automatically, so a secret printed in a command output stays on disk once carded. This preserves recall and makes the store as sensitive as the tool output it contains.
 
 ## Compatibility with `dsh-context`
 
@@ -201,7 +203,7 @@ Both plugins install into one profile without stepping on each other, verified a
 Its `/context` is an input trigger that answers `decline` for anything other than that exact word, so `/cc` is never swallowed. Its dashboard will list this plugin's four tools as unattributed because its tool-to-package table is static; that is cosmetic.
 
 
-**Context ceiling.** When the estimated visible token count exceeds `lanes.maxSurfaceTokens` (default 128000), the plugin runs up to three extra passes over tool results. These passes lower the threshold to 1024, shorten excerpts, recalculate the budget from the ceiling and relax the recency and cache safeguards.
+**Context ceiling.** When the estimated visible token count exceeds lanes.maxSurfaceTokens (default 128000), the plugin runs up to three extra passes over tool results. These passes lower the threshold to 1024, shorten excerpts, recalculate the budget from the ceiling, and prioritize the current request over recency and cache savings.
 
 Adaptive mode can also shorten eligible older standard cards once more while preserving their IDs and archives. Protected content, non-tool messages and retained evidence can still exceed the provider's window. If requests remain too large, hand off the task to a fresh session.
 ## Limits
@@ -209,7 +211,7 @@ Adaptive mode can also shorten eligible older standard cards once more while pre
 - Rewriting a node invalidates the prefix cache from that point on. Reductions are batched and an existing standard card can shrink at most once.
 - Token counts in `context_lanes` are estimates, not tokenizer output.
 - `context_recall` returns at most `recallBudgetChars` characters; raise it for very large originals.
-- Stored originals are not cleaned up automatically. The store grows with what tools print; delete a session directory or use store.prune(maxAgeMs) yourself.
+- Stored originals are retained for recall. Delete a session directory or call store.prune(maxAgeMs) when you want to reclaim space.
 
 ## Development
 
