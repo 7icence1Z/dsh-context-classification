@@ -163,3 +163,30 @@ test('adaptive: replay 60 tool calls, compare visible size, diagnostic lines and
   assert.equal(after.frame, true)
   assert.ok(after.cardChars < before.cardChars / 2)
 })
+
+
+test('adaptive: Exception diagnostics retain the middle evidence frame', t => {
+  const { session, pass, surface } = fixture(t, { maxCardsPerPass: 1 })
+  const text = 'prefix\n'.repeat(900) + 'Exception: unavailable\n at loader (runtime.js:91)\n' + 'suffix\n'.repeat(900)
+  session.pushTool('run', 'exception', text)
+  const result = pass()
+  assert.equal(result.landed.length, 1)
+  assert.equal(result.landed[0].tier, 'evidence')
+  assert.match(surface()[0], /Exception: unavailable\n at loader \(runtime.js:91\)/)
+})
+
+
+test('adaptive: visible cards use one representation without duplicate evidence blocks', t => {
+  const { session, pass, surface } = fixture(t, { maxCardsPerPass: 1 })
+  const text = 'prefix\\n'.repeat(900) + 'ERROR: unavailable\\n at loader (runtime.js:91)\\n' + 'suffix\\n'.repeat(900)
+  session.pushTool('run', 'error', text, { isError: true })
+  const result = pass()
+  assert.equal(result.landed.length, 1)
+  const card = surface()[0]
+  assert.equal((card.match(/--- evidence ---/g) ?? []).length, 0)
+  assert.equal((card.match(/facts:/g) ?? []).length, 0)
+  assert.equal(card.includes('[cc-card '), true)
+  assert.equal(card.includes('context_recall'), true)
+  assert.doesNotMatch(card, / · (standard|compact|index|evidence)\\b/)
+  assert.match(card, /ERROR: unavailable\\n at loader/)
+})

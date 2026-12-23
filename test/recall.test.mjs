@@ -58,3 +58,14 @@ test('recall: ordinary regular expressions still match', () => {
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+
+test('recall: line splitting preserves ordinary newlines and multiline anchors', () => {
+  const { store, root } = makeStore('first line\nneedle here\nlast needle')
+  try {
+    const result = recallOriginal(store, 'sess', { id: 'r1', mode: 'grep', pattern: '^needle' }, { budgetChars: 2_000 })
+    assert.deepEqual(result.matches.map(match => match.line), [2])
+    const end = recallOriginal(store, 'sess', { id: 'r1', mode: 'grep', pattern: 'needle$' }, { budgetChars: 2_000 })
+    assert.deepEqual(end.matches.map(match => match.line), [3])
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})

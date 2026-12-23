@@ -1,6 +1,7 @@
 /** Local, deterministic retention hints for tool output. No model calls or archive scans. */
 import { extractFacts } from './cards.js'
 import { codePointLength, sliceCodePoints, splitExcerpts, textOf } from './text.js'
+import { allocateLaneBudgets, classifyContextItem, representationForLane, promoteRelevantItems } from './context-router.js'
 
 // Session objects are the isolation boundary. An id may occur in many sessions.
 const recalls = new WeakMap()
@@ -43,19 +44,24 @@ const diagnostic = /\b(?:[A-Z][\w.]{0,55}(?:Error|Exception)|Error|ERROR|FATAL|p
 const failure = /\[exit code: [1-9]\d*\]|(?:#|ℹ)\s*fail\s+[1-9]\d*\b|\b[1-9]\d* failed\b/i
 const verified = /(?:#|ℹ)\s*pass\s+[1-9]\d*\b|\b[1-9]\d* passed\b/i
 
-export function importance({ text, message, age, duplicate }, terms) {
+export function locateSignal(text, terms = []) {
   const errorAt = text.search(diagnostic)
   const failedAt = text.search(failure)
   const relevant = terms.find(term => text.includes(term))
   const testAt = text.search(verified)
-  const reasons = []
-  let score = 25 + Math.max(0, 10 - age)
-  if (message.isError || errorAt >= 0 || failedAt >= 0) { score += 45; reasons.push('error') }
-  if (relevant) { score += 30; reasons.push('focus') }
-  if (testAt >= 0) { score += 15; reasons.push('tests') }
-  if (duplicate) { score -= 45; reasons.push('duplicate') }
   const offset = errorAt >= 0 ? errorAt : relevant ? text.indexOf(relevant) : failedAt >= 0 ? failedAt : testAt
-  return { score: Math.max(0, Math.min(100, score)), reasons, offset }
+  return { offset, diagnostic: errorAt >= 0 || failedAt >= 0,
+    reasons: [errorAt >= 0 || failedAt >= 0 ? 'error' : null, relevant ? 'focus' : null, testAt >= 0 ? 'tests' : null].filter(Boolean) }
+}
+export function importance({ text, message, age, duplicate }, terms) {
+  const signal = locateSignal(text, terms)
+  const reasons = [...signal.reasons]
+  let score = 25 + Math.max(0, 10 - age)
+  if (message.isError || signal.diagnostic) { score += 45; if (!reasons.includes('error')) reasons.push('error') }
+  if (reasons.includes('focus')) score += 30
+  if (reasons.includes('tests')) score += 15
+  if (duplicate) { score -= 45; reasons.push('duplicate') }
+  return { score: Math.max(0, Math.min(100, score)), reasons, offset: signal.offset }
 }
 
 // Offsets from RegExp and indexOf are UTF-16. Convert only the bounded window
@@ -67,50 +73,45 @@ function excerptAt(text, offset, limit) {
   return sliceCodePoints(window, 0, limit)
 }
 
-export function adaptiveCard({ id, tool, chars, lines: lineCount, text, headChars, tailChars, rank, duplicate }) {
+export function adaptiveCard({ id, tool, chars, lines: lineCount, text, headChars, tailChars, rank, duplicate, semanticLane }) {
   const budget = headChars + tailChars
-  const evidence = !duplicate && (rank.reasons.includes('error') || rank.reasons.includes('focus'))
-  const tier = duplicate ? 'index' : evidence ? 'evidence' : budget === 0 ? 'compact' : 'standard'
-  const header = `[cc-card ${id}] ${tool || 'tool'} output elided — ${chars} chars · ${tier} · ${lineCount} lines`
-  const recall = `context_recall {"id": "${id}"}`
-  if (duplicate) return { tier, text: `${header} · repeated output · ${recall}` }
+  const lane = semanticLane ?? (duplicate ? 'archive' : rank.reasons.includes('error') ? 'critical' : rank.reasons.includes('focus') ? 'relevant' : 'background')
+  const evidence = !duplicate && (lane === 'critical' || lane === 'relevant' || rank.reasons.includes('error') || rank.reasons.includes('focus'))
+  const tier = representationForLane(lane, { hasEvidence: evidence, budget })
+  // One visible card has one purpose. Lane metadata stays internal.
+  const header = `[cc-card ${id}] ${tool || 'tool'} · ${chars}ch`
+  const recall = `context_recall {\"id\": \"${id}\"}`
+  if (duplicate || lane === 'archive') return { tier: 'index', text: `${header} · repeated · ${recall}` }
+
+  if (evidence) {
+    const size = budget === 0 ? 160 : Math.min(480, Math.max(120, Math.ceil(budget * 0.6)))
+    return { tier: 'evidence', text: `${header} · ${recall}\n${excerptAt(text, Math.max(0, rank.offset), size)}` }
+  }
+
   const facts = extractFacts(text)
-  const lines = [`${header} · ${recall}`]
-  if (facts.length) lines.push(`facts: ${sliceCodePoints(facts.join(' · '), 0, 280)}`)
-  // Reallocate the existing excerpt allowance. A budget-only card can keep one
-  // short diagnostic if the actual savings still meet the stub floor.
-  let head = headChars, tail = tailChars
-  const nearMiddle = rank.offset >= Math.max(0, head - 100) && rank.offset < text.length - tail
-  if (rank.offset >= 0 && (evidence || rank.reasons.includes('tests')) && (budget === 0 || nearMiddle)) {
-    const size = budget === 0 ? 160 : Math.min(480, Math.ceil(budget * 0.6))
-    lines.push(`--- evidence ---`, excerptAt(text, rank.offset, size))
-    if (budget) {
-      head = Math.floor((budget - size) * head / budget)
-      tail = budget - size - head
-    }
-  }
-  if (head + tail > 0) {
-    const parts = splitExcerpts(text, head, tail)
-    if (head) lines.push(`--- first ${head} chars ---`, parts.head)
-    if (tail) lines.push(`--- last ${tail} chars ---`, parts.tail)
-  }
-  lines.push(`[cc-card ${id} end]`)
-  return { tier, text: lines.join('\n') }
+  if (facts.length) return { tier, text: `${header} · ${recall}\nfacts: ${sliceCodePoints(facts.join(' · '), 0, 220)}` }
+
+  const parts = splitExcerpts(text, headChars, tailChars)
+  const excerpt = [parts.head, parts.tail].filter(Boolean).join('\n')
+  return { tier, text: `${header} · ${recall}${excerpt ? `\n${excerpt}` : ''}` }
 }
 
 // Recognise only result cards. User tombstones have a different id namespace.
-const headerPattern = /^\[cc-card (r\d+)\] (.*?) output elided — ([\d,]+) chars(?: · (standard|compact|index|evidence)\b| \/ )/
+const headerPattern = /^\\[cc-card (r\\d+)\\] (.*?) · ([\\d,]+)ch\\b/
+const legacyHeaderPattern = /^\\[cc-card (r\\d+)\\] (.*?) output elided — ([\\d,]+) chars(?: · (standard|compact|index|evidence)\\b| \/ )/
 export function cardHeader(text) {
-  const match = headerPattern.exec(text.slice(0, 512))
+  const match = headerPattern.exec(text.slice(0, 512)) ?? legacyHeaderPattern.exec(text.slice(0, 512))
   if (!match) return null
-  return { id: match[1], tool: match[2], chars: Number(match[3].replaceAll(',', '')), tier: match[4] ?? 'standard' }
+  const tier = match[4] ?? (text.includes('· repeated ·') ? 'index' : 'standard')
+  return { id: match[1], tool: match[2], chars: Number(match[3].replaceAll(',', '')), tier }
 }
 
 /** Plan a single monotonic reduction per eligible old card. No original reads. */
 export function reductions(session, entries, config, store, terms, { total, used, remaining, suffixes }) {
   const share = config.cardBudgetShare / 100
   if (!share || share >= 1 || remaining <= 0 || used <= total * share) return []
-  const plans = []
+  const candidates = []
+  const laneBudgets = allocateLaneBudgets(used, { weights: { protected: 4, critical: 4, relevant: 3, recent: 2, background: 1, archive: 0 } })
   for (let i = entries.length - 1; i >= 0; i--) {
     const entry = entries[i]
     const { event, text, age, tool, message } = entry
@@ -124,17 +125,25 @@ export function reductions(session, entries, config, store, terms, { total, used
     const sources = event.sourceEventSeqs
     if (sources?.length !== 1 || `r${sources[0]}` !== card.id) continue
     const rank = importance(entry, terms)
-    if (rank.reasons.includes('error') || rank.reasons.includes('focus')) continue
+    const semanticLane = classifyContextItem(entry, { focusTerms: terms, keepRecent: config.keepRecentResults })
+    rank.semanticLane = semanticLane
+    if (semanticLane === 'protected' || semanticLane === 'critical' || semanticLane === 'relevant' || semanticLane === 'recent') continue
     const facts = /^facts: ([^\n]+)/m.exec(text)?.[1]
     const tier = facts ? 'compact' : 'index'
     const next = `[cc-card ${card.id}] ${tool || card.tool} output elided — ${card.chars} chars · ${tier} · context_recall {"id":"${card.id}"}`
       + (facts ? `\nfacts: ${sliceCodePoints(facts, 0, 160)}` : '')
     const saved = codePointLength(text) - codePointLength(next)
     if (saved < Math.max(1, config.minStubSavings)) continue
-    plans.push({ entry, id: card.id, tier, next, saved, after, rank })
+    candidates.push({ entry, id: card.id, tier, next, saved, after, rank, semanticLane, chars: codePointLength(text) })
   }
+  const laneChars = Object.fromEntries(Object.keys(laneBudgets).map(lane => [lane, 0]))
+  for (const candidate of candidates) laneChars[candidate.semanticLane] += candidate.chars
+  const plans = candidates.map(candidate => ({ ...candidate, overage: laneChars[candidate.semanticLane] - laneBudgets[candidate.semanticLane] }))
   // A batch pays for invalidating the prefix once, from its earliest edit.
-  plans.sort((a, b) => a.rank.score - b.rank.score || b.saved - a.saved || a.after - b.after)
+  const laneOrder = { archive: 0, background: 1, recent: 2, relevant: 3, critical: 4, protected: 5 }
+  plans.sort((a, b) => b.overage - a.overage
+    || (laneOrder[a.semanticLane] ?? 1) - (laneOrder[b.semanticLane] ?? 1)
+    || a.rank.score - b.rank.score || b.saved - a.saved || a.after - b.after)
   const chosen = []
   let savings = 0
   for (const plan of plans) {

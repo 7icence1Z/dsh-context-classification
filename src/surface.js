@@ -18,6 +18,7 @@ import { buildCard, cardId, isCardText } from './cards.js'
 import { codePointLength, lineCount, textOf } from './text.js'
 import { pendingExpansions } from './restore.js'
 import { archiveStatus } from './integrity.js'
+import { promoteRelevantItems } from './context-router.js'
 
 /**
  * Index every `tool/call` in the log by call id, so a result can be labeled
@@ -201,7 +202,7 @@ export function applyPass(session, config, store, clock = { now: () => Date.now(
     const id = cardId(seq)
     const chars = codePointLength(text)
     const lines = lineCount(text)
-    const adaptive = rank && adaptiveCard({ id, tool, chars, lines, text, headChars, tailChars, rank, duplicate })
+    const adaptive = rank && adaptiveCard({ id, tool, chars, lines, text, headChars, tailChars, rank, duplicate, semanticLane: rank.semanticLane })
     const cardText = adaptive?.text ?? buildCard({
       id,
       tool,
@@ -258,7 +259,7 @@ export function applyPass(session, config, store, clock = { now: () => Date.now(
     replaceText(session, { seq, event, message }, cardText)
     cardsOnSurface += 1
     acc.landed.push({ id, seq, tool, chars, cardChars, turn: event.data?.turn ?? null, reason,
-      ...(rank && { tier: adaptive.tier, importance: rank.score, signals: rank.reasons }) })
+      ...(rank && { tier: adaptive.tier, importance: rank.score, signals: rank.reasons, semanticLane: rank.semanticLane }) })
     acc.charsSaved += saved
     return saved
   }
@@ -314,6 +315,7 @@ export function applyPass(session, config, store, clock = { now: () => Date.now(
         seen.set(key, texts)
       }
       found.rank = importance(found, terms)
+      found.rank.semanticLane = promoteRelevantItems([{ ...found, archived: found.duplicate }], terms, { keepRecent: config.keepRecentResults })[0].lane
     }
     entries.push(found)
     bySeq.set(seq, found)
@@ -411,7 +413,8 @@ export function applyPass(session, config, store, clock = { now: () => Date.now(
       replaceText(session, entry, next)
       acc.charsSaved += saved
       acc.landed.push({ id, seq: entry.seq, tool: entry.tool, chars: codePointLength(entry.text), cardChars: codePointLength(next),
-        turn: entry.event.data?.turn ?? null, reason: 'over card budget', tier, importance: rank.score, signals: rank.reasons })
+        turn: entry.event.data?.turn ?? null, reason: 'over card budget', tier, importance: rank.score, signals: rank.reasons,
+        semanticLane: rank.semanticLane })
     }
   }
   return acc
