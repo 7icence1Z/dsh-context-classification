@@ -19,7 +19,7 @@ function makeStore(text) {
     turn: 1,
     step: 1,
     chars: text.length,
-    lines: text.split('\\n').length,
+    lines: text.split('\n').length,
     at: 1,
     text,
   })
@@ -27,7 +27,7 @@ function makeStore(text) {
 }
 
 test('recall: nested quantifiers are treated literally instead of running a blocking regexp', { timeout: 2_000 }, () => {
-  const { store, root } = makeStore(`a`.repeat(50_000) + 'b')
+  const { store, root } = makeStore('a'.repeat(50_000) + 'b')
   try {
     const result = recallOriginal(store, 'sess', {
       id: 'r1',
@@ -44,7 +44,7 @@ test('recall: nested quantifiers are treated literally instead of running a bloc
 })
 
 test('recall: ordinary regular expressions still match', () => {
-  const { store, root } = makeStore('first line\\nneedle here\\nlast line')
+  const { store, root } = makeStore('first line\nneedle here\nlast line')
   try {
     const result = recallOriginal(store, 'sess', {
       id: 'r1',
