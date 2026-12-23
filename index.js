@@ -28,6 +28,8 @@ import { registerTools } from './src/tools.js'
 import { registerProtectedContext } from './src/protected-context.js'
 import { createHostRuleCollector } from './src/protected-provider.js'
 
+export { SEMANTIC_LANES, REPRESENTATION_TIERS, classifyContextItem, promoteRelevantItems, allocateLaneBudgets, representationForLane } from './src/context-router.js'
+
 /** Plugin row name used by the bundle patch. */
 export const name = 'context-classification'
 

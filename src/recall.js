@@ -135,7 +135,7 @@ export function recallOriginal(store, sessionId, request, limits) {
     // pattern and the text it is applied to, so one pathological regexp cannot
     // freeze a turn.
     const scanned = fullText.length > MAX_SCAN_CHARS ? fullText.slice(0, MAX_SCAN_CHARS) : fullText
-    const lines = scanned.split('\\n')
+    const lines = scanned.split('\n')
     let regexInputClipped = false
     for (let index = 0; index < lines.length; index++) {
       const line = lines[index]

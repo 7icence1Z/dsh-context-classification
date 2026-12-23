@@ -163,3 +163,14 @@ test('adaptive: replay 60 tool calls, compare visible size, diagnostic lines and
   assert.equal(after.frame, true)
   assert.ok(after.cardChars < before.cardChars / 2)
 })
+
+
+test('adaptive: Exception diagnostics retain the middle evidence frame', t => {
+  const { session, pass, surface } = fixture(t, { maxCardsPerPass: 1 })
+  const text = 'prefix\n'.repeat(900) + 'Exception: unavailable\n at loader (runtime.js:91)\n' + 'suffix\n'.repeat(900)
+  session.pushTool('run', 'exception', text)
+  const result = pass()
+  assert.equal(result.landed.length, 1)
+  assert.equal(result.landed[0].tier, 'evidence')
+  assert.match(surface()[0], /Exception: unavailable\n at loader \(runtime.js:91\)/)
+})
