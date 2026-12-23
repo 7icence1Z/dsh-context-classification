@@ -413,6 +413,10 @@ export function registerProtectedContext(ctx, options = {}) {
   // Session-keyed so a reconstructed Agent wrapper keeps the prepared state;
   // sessions never share text, which is what "not across agents" requires.
   const states = new WeakMap()
+  // All refresh hooks for one session share this queue. Without serialization,
+  // a slower collection started earlier could finish last and overwrite a newer
+  // snapshot, leaving stale or cross-request rules active.
+  const prepareQueue = new WeakMap()
   const statuses = new Map()
   const deliveredTotals = { count: 0 }
 
@@ -558,6 +562,20 @@ export function registerProtectedContext(ctx, options = {}) {
    * @returns {Promise<object>} internal prepared state (text included).
    */
   async function prepare(agent, signal, extra = {}) {
+    const session = sessionOf(agent)
+    const previous = prepareQueue.get(session) ?? Promise.resolve()
+    // A failed refresh must not poison later requests; each queued run starts
+    // after the prior one settles, then observes its own AbortSignal.
+    const run = previous.catch(() => {}).then(() => prepareNow(agent, signal, extra))
+    prepareQueue.set(session, run)
+    try {
+      return await run
+    } finally {
+      if (prepareQueue.get(session) === run) prepareQueue.delete(session)
+    }
+  }
+
+  async function prepareNow(agent, signal, extra = {}) {
     signal?.throwIfAborted?.()
     const session = sessionOf(agent)
     const config = readConfig()
