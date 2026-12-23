@@ -26,7 +26,7 @@ export const MAX_SCAN_CHARS = 1_000_000
  * harness event loop. Reject the common nested-quantifier shape and treat it
  * as a literal query instead of executing it.
  */
-const NESTED_QUANTIFIER = /(?:[+*?]|\\{\\d+(?:,\\d*)?\\})(?:[^\\\\]|\\\\.){0,64}(?:[+*?]|\\{\\d+(?:,\\d*)?\\})/
+const NESTED_QUANTIFIER = /(?:[+*?]|\{\d+(?:,\d*)?\})(?:[^\\]|\\.){0,64}(?:[+*?]|\{\d+(?:,\d*)?\})/
 
 /** Do not feed an untrusted regex an arbitrarily long single line. */
 export const MAX_REGEX_LINE_CHARS = 4096
