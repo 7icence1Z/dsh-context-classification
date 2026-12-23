@@ -16,6 +16,7 @@ import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSy
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { archiveStatus, textDigest } from './integrity.js'
+import { randomUUID } from 'node:crypto'
 
 /** How many sessions keep a metadata snapshot warm before LRU eviction. */
 const META_CACHE_SESSIONS = 32
@@ -516,7 +517,9 @@ export class OriginalStore {
 export function writeAtomic(target, value) {
   const dir = dirname(target)
   mkdirSync(dir, { recursive: true })
-  const temp = join(dir, `.${basename(target)}.${process.pid}.tmp`)
+  // A process-wide temp name races when two sessions write in one process.
+  // Keep the rename atomic, but make each staging file unique.
+  const temp = join(dir, `.${basename(target)}.${process.pid}.${randomUUID()}.tmp`)
   writeFileSync(temp, JSON.stringify(value), 'utf8')
   renameSync(temp, target)
 }
