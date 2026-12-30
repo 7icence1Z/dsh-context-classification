@@ -7,6 +7,7 @@ import { FakeSession } from './fake-session.mjs'
 import { resolveConfig } from '../src/config.js'
 import { OriginalStore } from '../src/store.js'
 import { textOf } from '../src/text.js'
+import { cardHeader } from '../src/adaptive.js'
 import { applyPass } from '../src/surface.js'
 import { measureSession } from '../src/lanes.js'
 import { contextSnapshot } from '../src/commands.js'
@@ -53,7 +54,7 @@ test('adaptive: only the most recent human focus contributes, including quoted C
   session.pushTool('read', 'b', log('校验逻辑需要调整'))
   session.pushTool('read', 'c', log('function parseToken(x) {}'))
   pass()
-  assert.match(surface()[0], /· standard/)
+  assert.equal(cardHeader(surface()[0]).tier, 'standard')
   assert.match(surface()[1], /校验逻辑需要调整/)
   assert.match(surface()[2], /function parseToken/)
 })
@@ -67,7 +68,7 @@ test('adaptive: duplicates retain independent recall ids and do not cross tools 
   session.pushTool('run', 'two', text)
   const result = pass()
   assert.equal(result.landed.length, 4)
-  assert.deepEqual(surface().map(s => /· index/.test(s)), [true, false, false, false])
+  assert.deepEqual(surface().map(s => cardHeader(s).tier === 'index'), [true, false, false, false])
   assert.equal(new Set(result.landed.map(card => card.id)).size, 4)
   for (const card of result.landed) assert.equal(store.readLocal(session.id, card.id).text, text)
 })
@@ -178,7 +179,7 @@ test('adaptive: Exception diagnostics retain the middle evidence frame', t => {
 
 test('adaptive: visible cards use one representation without duplicate evidence blocks', t => {
   const { session, pass, surface } = fixture(t, { maxCardsPerPass: 1 })
-  const text = 'prefix\\n'.repeat(900) + 'ERROR: unavailable\\n at loader (runtime.js:91)\\n' + 'suffix\\n'.repeat(900)
+  const text = 'prefix\n'.repeat(900) + 'ERROR: unavailable\n at loader (runtime.js:91)\n' + 'suffix\n'.repeat(900)
   session.pushTool('run', 'error', text, { isError: true })
   const result = pass()
   assert.equal(result.landed.length, 1)
@@ -187,6 +188,15 @@ test('adaptive: visible cards use one representation without duplicate evidence 
   assert.equal((card.match(/facts:/g) ?? []).length, 0)
   assert.equal(card.includes('[cc-card '), true)
   assert.equal(card.includes('context_recall'), true)
-  assert.doesNotMatch(card, / · (standard|compact|index|evidence)\\b/)
-  assert.match(card, /ERROR: unavailable\\n at loader/)
+  assert.doesNotMatch(card, / · (standard|compact|index|evidence)\b/)
+  assert.match(card, /ERROR: unavailable\n at loader/)
+  assert.equal(cardHeader(card).tier, 'evidence')
+})
+
+test('lean headers parse independently of excerpts and preserve prior release IDs', () => {
+  const legacy = '[cc-card r14] run output elided — 5,000 chars · evidence · 27 lines'
+  assert.deepEqual(cardHeader(legacy), { id: 'r14', tool: 'run', chars: 5000, tier: 'evidence' })
+  const lean = '[cc-card r15] run · 5000ch · context_recall {"id": "r15"}\n· repeated ·'
+  assert.equal(cardHeader(lean).tier, 'standard')
+  assert.equal(cardHeader('[cc-card u12] run · 3000ch'), null)
 })

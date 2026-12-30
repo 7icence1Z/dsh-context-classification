@@ -70,7 +70,7 @@ test('budget: a stub card keeps no excerpt and still names the recall id', (t) =
   const result = applyPass(session, config, store)
   assert.equal(result.landed.length, 1)
   const card = surfaceText(session, session.surface.nodes[0])
-  assert.match(card, /\[cc-card r\d+\] pwsh output elided/)
+  assert.match(card, /^\[cc-card r\d+\] pwsh · 2000ch · brief/)
   assert.doesNotMatch(card, /--- first /)
   assert.doesNotMatch(card, /--- last /)
   assert.match(card, /context_recall \{"id": "r\d+"\}/)
@@ -81,7 +81,9 @@ test('budget: a result too small to pay for its own card is left alone', (t) => 
   const store = makeStore(t)
   const config = resolveConfig({ thresholdChars: 4096, keepRecentResults: 0, l3BudgetShare: 1, minStubSavings: 200 })
   const session = new FakeSession()
-  session.pushTool('pwsh', 'call-1', 'z'.repeat(300))
+  // A lean stub saves more than 200 characters on a 300-character body.
+  // Leave less than a header's worth above the configured savings floor.
+  session.pushTool('pwsh', 'call-1', 'z'.repeat(config.minStubSavings + 10))
 
   const result = applyPass(session, config, store)
   assert.deepEqual(result.landed, [])

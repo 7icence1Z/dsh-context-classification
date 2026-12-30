@@ -50,8 +50,8 @@ The regression test replays 60 verbose tool results with one failure in the midd
 
 | Metric | Size policy | Adaptive cards |
 |---|---:|---:|
-| Characters in visible tool cards | 76,084 | 7,083 |
-| Estimated tokens across the visible conversation | 22,878 | 3,694 |
+| Characters in visible tool cards | 76,084 | 7,319 |
+| Estimated tokens across the visible conversation | 22,878 | 3,761 |
 | Failing frame `parser.js:724` visible | No | Yes |
 
 Run `node --test test/adaptive.test.mjs` from the checkout to reproduce the comparison. These figures describe this repetitive fixture. Results vary with the mix of tools and the amount of diagnostic text.
@@ -108,6 +108,8 @@ The current text is registered as a required runtime context (`systemPrompt.cont
 - **Project scope only.** Only project files and explicit extras are claimed; user-global and global native rules stay fully native-managed, and native overlap is reported as a diagnostic unless the native copy is verbatim identical.
 
 ## Install
+
+Version **0.1.2** was tested with DSH **0.4.1-alpha.1** and **0.4.0-rc.2**. [Download the prebuilt plugin](https://github.com/7icence1Z/dsh-context-classification/releases/download/v0.1.2/dsh-context-classification-0.1.2.tgz).
 
 ```
 dsh plugin add github:7icence1Z/dsh-context-classification

@@ -85,7 +85,7 @@ test('pass: an old oversized result becomes a card, the newest stay verbatim', (
     const card = session.deriveEventMessage(session.eventAt(cardSeq))
     const cardText = textOf(card.content)
     assert.ok(isCardText(cardText), JSON.stringify(cardText.slice(0, 120)))
-    assert.match(cardText, /pwsh output elided/)
+    assert.match(cardText, /^\[cc-card r\d+\] pwsh · \d+ch · /)
     assert.ok(cardText.length < 900, `card was ${cardText.length} chars`)
 
     // Pairing identity, error marker, and tool-private meta survive untouched.

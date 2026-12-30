@@ -50,8 +50,8 @@
 
 | 指标 | 原尺寸策略 | 自适应卡片 |
 |---|---:|---:|
-| 可见工具卡片字符数 | 76,084 | 7,083 |
-| 可见上下文估算 Token 总数 | 22,878 | 3,694 |
+| 可见工具卡片字符数 | 76,084 | 7,319 |
+| 可见上下文估算 Token 总数 | 22,878 | 3,761 |
 | 能否直接看到 `parser.js:724` | 否 | 是 |
 
 在仓库根目录运行 `node --test test/adaptive.test.mjs` 可复现这组结果。样例中重复的日志行较多，实际节省量取决于工具类型和需要保留的诊断信息。
@@ -108,6 +108,8 @@
 - **只认项目范围。** 只接管项目文件与显式附加文件；用户级与全局原生规则完全由原生机制管理，与 native 的重叠只作诊断，除非 native 副本逐字相同。
 
 ## 安装
+
+插件 **0.1.2** 已在 DSH **0.4.1-alpha.1** 和 **0.4.0-rc.2** 上通过测试。[下载预构建安装包](https://github.com/7icence1Z/dsh-context-classification/releases/download/v0.1.2/dsh-context-classification-0.1.2.tgz)。
 
 ```
 dsh plugin add github:7icence1Z/dsh-context-classification

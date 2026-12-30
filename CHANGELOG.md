@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.1.2] - 2026-12-30
+
+### Changed
+
+- Prioritize relevant results and diagnostics during adaptive retention. Shorter cards keep a single excerpt or a concise summary with a recall ID.
+- Verified against DSH 0.4.1-alpha.1 and 0.4.0-rc.2, including session replacement and project rule delivery.
+
+### Fixed
+
+- Recognize both compact and legacy card headers so archive recall, in-place restoration, secondary compaction and tier counts work across upgrades.
+- Retain bare `Exception` diagnostics and nearby stack frames. Keep exit status and test totals when a diagnostic excerpt omits them.
+- Restore line-based archive searches and tighten session isolation for stored records.
+
 ## [0.1.1] - 2026-12-20
 
 ### Added

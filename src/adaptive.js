@@ -40,7 +40,7 @@ export function focusTerms(session) {
 
 // Match actual diagnostic shapes. Arbitrary prose, including requests for
 // higher priority, cannot opt out of compression or change a message's role.
-const diagnostic = /\b(?:[A-Z][\w.]{0,55}(?:Error|Exception)|Error|ERROR|FATAL|panic)[ \t]*:|^[ \t]*(?:FAIL\s+|not ok \d+|[✖×]\s+)|\berror (?:TS\d+|E\d+):|(?:错误|异常)[：:]/mu
+const diagnostic = /\b(?:[A-Z][\w.]{0,55}(?:Error|Exception)|Exception|Error|ERROR|FATAL|panic)[ \t]*:|^[ \t]*(?:FAIL\s+|not ok \d+|[✖×]\s+)|\berror (?:TS\d+|E\d+):|(?:错误|异常)[：:]/mu
 const failure = /\[exit code: [1-9]\d*\]|(?:#|ℹ)\s*fail\s+[1-9]\d*\b|\b[1-9]\d* failed\b/i
 const verified = /(?:#|ℹ)\s*pass\s+[1-9]\d*\b|\b[1-9]\d* passed\b/i
 
@@ -84,11 +84,17 @@ export function adaptiveCard({ id, tool, chars, lines: lineCount, text, headChar
   if (duplicate || lane === 'archive') return { tier: 'index', text: `${header} · repeated · ${recall}` }
 
   if (evidence) {
-    const size = budget === 0 ? 160 : Math.min(480, Math.max(120, Math.ceil(budget * 0.6)))
-    return { tier: 'evidence', text: `${header} · ${recall}\n${excerptAt(text, Math.max(0, rank.offset), size)}` }
+    const size = budget === 0 ? 160 : Math.min(480, budget, Math.max(120, Math.ceil(budget * 0.6)))
+    const excerpt = excerptAt(text, Math.max(0, rank.offset), size)
+    // Preserve exit status and test totals outside the visible frame without
+    // repeating the diagnostic message or paths already in that frame.
+    const summary = extractFacts(text).filter(fact => /^exit |^\d+ passed/.test(fact) && !excerpt.includes(fact))
+    const context = summary.length ? `\nfacts: ${summary.join(' · ')}` : ''
+    return { tier: 'evidence', text: `${header} · diagnostic · ${recall}${context}\n${excerpt}` }
   }
 
   const facts = extractFacts(text)
+  if (tier === 'compact') return { tier, text: `${header} · brief · ${recall}` + (facts.length ? `\nfacts: ${sliceCodePoints(facts.join(' · '), 0, 160)}` : '') }
   if (facts.length) return { tier, text: `${header} · ${recall}\nfacts: ${sliceCodePoints(facts.join(' · '), 0, 220)}` }
 
   const parts = splitExcerpts(text, headChars, tailChars)
@@ -97,12 +103,13 @@ export function adaptiveCard({ id, tool, chars, lines: lineCount, text, headChar
 }
 
 // Recognise only result cards. User tombstones have a different id namespace.
-const headerPattern = /^\\[cc-card (r\\d+)\\] (.*?) · ([\\d,]+)ch\\b/
-const legacyHeaderPattern = /^\\[cc-card (r\\d+)\\] (.*?) output elided — ([\\d,]+) chars(?: · (standard|compact|index|evidence)\\b| \/ )/
+const headerPattern = /^\[cc-card (r\d+)\] (.*?) · ([\d,]+)ch\b(?: · (repeated|diagnostic|brief)\b)?/
+const legacyHeaderPattern = /^\[cc-card (r\d+)\] (.*?) output elided — ([\d,]+) chars(?: · (standard|compact|index|evidence)\b| \/ )/
+const shortTiers = { repeated: 'index', diagnostic: 'evidence', brief: 'compact' }
 export function cardHeader(text) {
   const match = headerPattern.exec(text.slice(0, 512)) ?? legacyHeaderPattern.exec(text.slice(0, 512))
   if (!match) return null
-  const tier = match[4] ?? (text.includes('· repeated ·') ? 'index' : 'standard')
+  const tier = shortTiers[match[4]] ?? match[4] ?? 'standard'
   return { id: match[1], tool: match[2], chars: Number(match[3].replaceAll(',', '')), tier }
 }
 
