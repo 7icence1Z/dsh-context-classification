@@ -22,7 +22,7 @@ import { promoteRelevantItems } from './context-router.js'
 
 // A bounded evidence page must reach the reader at least once. Do not make
 // callers recall a recall result or a freshly read source page immediately.
-const PAGED_EVIDENCE = new Set(['context_recall','research_read','research_reference','research_status','research_explore','worker_source'])
+const PAGED_EVIDENCE = new Set(['context_recall','research_read','research_reference','research_status','research_explore','research_implement','research_evaluate','research_profile','worker_source','worker_diagnostic'])
 const FRESH_EVIDENCE_CHARS = 24576
 
 
