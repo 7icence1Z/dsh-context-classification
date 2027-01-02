@@ -224,3 +224,6 @@ Adaptive mode can also shorten eligible older standard cards once more while pre
 ## License
 
 MIT
+
+
+Autoresearch 0.2.8 integration: fresh bounded research and recall pages in the latest tool batch remain visible (up to 24,576 characters of evidence together). Older pages still participate in the normal threshold and lane-budget passes; retrieve a card through context_recall.

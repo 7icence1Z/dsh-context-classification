@@ -222,3 +222,6 @@ dsh plugin add github:7icence1Z/dsh-context-classification
 ## 许可
 
 MIT
+
+
+与 Autoresearch 0.2.8 兼容：最新工具批次中的有界源码页及召回页优先保持完整，该批证据合计保留不超过 24,576 字符；历史页仍按阈值和 lane 预算正常卡片化，使用 context_recall 召回。

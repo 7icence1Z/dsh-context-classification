@@ -20,6 +20,12 @@ import { pendingExpansions } from './restore.js'
 import { archiveStatus } from './integrity.js'
 import { promoteRelevantItems } from './context-router.js'
 
+// A bounded evidence page must reach the reader at least once. Do not make
+// callers recall a recall result or a freshly read source page immediately.
+const PAGED_EVIDENCE = new Set(['context_recall','research_read','research_reference','research_status','research_explore','worker_source'])
+const FRESH_EVIDENCE_CHARS = 24576
+
+
 /**
  * Index every `tool/call` in the log by call id, so a result can be labeled
  * with the tool that produced it.
@@ -321,9 +327,25 @@ export function applyPass(session, config, store, clock = { now: () => Date.now(
     bySeq.set(seq, found)
   }
   entries.reverse()
+  // Preserve the latest tool batch's bounded evidence pages, not all pages
+  // forever. Older pages remain eligible for both threshold and budget passes.
+  const freshEvidence = new Set()
+  const last = entries.at(-1)?.event.data
+  let evidenceRemaining = FRESH_EVIDENCE_CHARS
+  for (let index = entries.length - 1; index >= 0; index--) {
+    const entry = entries[index]
+    if (entry.event.data.turn !== last?.turn || entry.event.data.step !== last?.step) break
+    if (!PAGED_EVIDENCE.has(entry.tool) || isCardText(entry.text)) continue
+    const chars = codePointLength(entry.text)
+    if (chars <= evidenceRemaining) {
+      freshEvidence.add(entry.seq)
+      evidenceRemaining -= chars
+    }
+  }
   const pending = []
   for (const found of entries) {
     const { seq } = found
+    if(freshEvidence.has(seq)){acc.skipped.push({seq,reason:'fresh bounded evidence'});continue}
     const verdict = decide({
       text: found.text,
       isError: found.message.isError === true,
@@ -380,6 +402,7 @@ export function applyPass(session, config, store, clock = { now: () => Date.now(
         if (acc.landed.length >= config.maxCardsPerPass) break
         if (fresh.length - 1 - index < config.keepRecentResults) continue
         const { seq, event } = fresh[index]
+        if(freshEvidence.has(seq))continue
         let message
         try {
           message = session.deriveEventMessage(event)

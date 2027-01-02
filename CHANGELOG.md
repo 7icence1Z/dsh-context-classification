@@ -1,3 +1,8 @@
+## 0.1.3
+
+- Preserve bounded pages from the latest research/read/recall batch, including under the L3 budget pass. Older evidence remains compressible and recallable.
+- Integrates with Autoresearch 0.2.8 without disabling normal lane compression.
+
 # Changelog
 
 ## [0.1.2] - 2026-12-30

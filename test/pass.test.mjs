@@ -267,3 +267,28 @@ test('pass: a carded result keeps its deterministic facts on the surface', () =>
     cleanup()
   }
 })
+
+
+test('bounded research and recall pages survive their first model-visible batch, even under L3 pressure',()=>{
+ const {store,cleanup}=makeStore()
+ try {
+   const config=resolveConfig({thresholdChars:1024,headChars:100,tailChars:50,keepRecentResults:0,l3BudgetShare:5,hardLimitChars:2048,cacheAware:false})
+   const session=new FakeSession('research-batch')
+   const older=session.pushTool('read','old','old'.repeat(3000))
+   session.turn++
+   const source='source line\n'.repeat(500),recall='archived page\n'.repeat(600)
+   session.pushTool('research_read','read-page',source)
+   session.pushTool('context_recall','recall-page',recall)
+   const first=applyPass(session,config,store)
+   assert.ok(first.landed.some(x=>x.seq===older.seq))
+   const read=()=>session.resultSeqs().slice(-2).map(seq=>textOf(session.deriveEventMessage(session.eventAt(seq)).content))
+   assert.deepEqual(read(),[source,recall])
+   assert.ok(applyPass(session,config,store).landed.every(x=>x.tool==='read'))
+   assert.deepEqual(read(),[source,recall])
+   session.turn++
+   session.pushTool('research_status','next-batch','next')
+   const later=applyPass(session,config,store)
+   assert.ok(later.landed.some(x=>x.tool==='research_read'))
+   assert.ok(later.landed.some(x=>x.tool==='context_recall'))
+ } finally {cleanup()}
+})
